@@ -80,6 +80,9 @@ pub struct Gui {
     /// Whether the location has been edited by the user without clicking Go.
     location_dirty: bool,
 
+    /// The tab and the address the address row took its text from.
+    followed: Option<(WebViewId, Url)>,
+
     /// Whether the address row is to get the keyboard in the next update.
     focus_location: bool,
 
@@ -116,6 +119,35 @@ pub struct Gui {
     /// focus, so that application focus can be re-set to the [`WebViewWidget`] once the application
     /// regains system focus.
     webview_widget_focused: bool,
+}
+
+/// What the address row shows for a page: nothing for a new tab, so that an address can be typed at once.
+fn row_text(url: &Url) -> &str {
+    if url.as_str() == "servo:newtab" {
+        ""
+    } else {
+        url.as_str()
+    }
+}
+
+/// Whether the address row takes the page's address now. It does for another tab, for another address and at the end of
+/// a load; but not from under someone who types.
+fn row_follows(same_tab: bool, same_address: bool, load_ended: bool, typing: bool) -> bool {
+    !same_tab || (!typing && (!same_address || load_ended))
+}
+
+#[test]
+fn the_address_row_follows_the_page_but_not_while_someone_types() {
+    // A fast page starts and ends between two looks: only its address tells.
+    assert!(row_follows(true, false, false, false));
+    // Another tab always, with whatever was typed for the last one.
+    assert!(row_follows(false, false, false, true));
+    // The same address typed another way: at the end it reads as the page has it, and not before.
+    assert!(row_follows(true, true, true, false));
+    assert!(!row_follows(true, true, false, false));
+    // The page behind finishes, or moves on, while an address is typed.
+    assert!(!row_follows(true, true, true, true));
+    assert!(!row_follows(true, false, false, true));
 }
 
 fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
@@ -283,9 +315,10 @@ impl Gui {
             rendering_context,
             context,
             toolbar_height: Default::default(),
-            location: initial_url.to_string(),
+            location: row_text(&initial_url).to_owned(),
             location_dirty: false,
-            focus_location: false,
+            followed: None,
+            focus_location: row_text(&initial_url).is_empty(),
             load_status: LoadStatus::Complete,
             status_text: None,
             tooltip: None,
@@ -450,6 +483,7 @@ impl Gui {
             toolbar_height,
             location,
             location_dirty,
+            followed,
             focus_location,
             favicon_textures,
             ..
@@ -586,10 +620,20 @@ impl Gui {
                                         )));
                                         state.store(ui.ctx(), location_id);
                                     }
+                                    // Escape: the page's address is back, and the keys go to the page.
+                                    if location_field.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Escape))
+                                    {
+                                        *followed = None;
+                                        self.webview_widget_focused = true;
+                                        window.set_needs_update();
+                                    }
                                     // Navigate to address when enter is pressed in the address bar.
                                     if location_field.lost_focus()
                                         && ui.input(|i| i.clone().key_pressed(Key::Enter))
                                     {
+                                        *location_dirty = false;
+                                        self.webview_widget_focused = true;
                                         window.queue_user_interface_command(
                                             UserInterfaceCommand::Go(location.clone()),
                                         );
@@ -626,6 +670,7 @@ impl Gui {
                                         info
                                     });
                                     if new_tab_button.clicked() {
+                                        *focus_location = true;
                                         window.queue_user_interface_command(
                                             UserInterfaceCommand::NewWebView,
                                         );
@@ -795,24 +840,26 @@ impl Gui {
         self.rendering_context.parent_context().present();
     }
 
-    /// Updates the location field from the given [`RunningAppState`], unless the user has started
-    /// editing it without clicking Go, returning true iff it has changed (needing an egui update).
-    fn update_location_in_toolbar(&mut self, window: &ServoShellWindow) -> bool {
-        // User edited without clicking Go?
-        if self.location_dirty {
+    /// Updates the location field from the given [`RunningAppState`] when [`row_follows`] says so,
+    /// returning true iff it has changed (needing an egui update).
+    fn update_location_in_toolbar(&mut self, window: &ServoShellWindow, load_ended: bool) -> bool {
+        let Some(address) = window.active_address() else {
+            return false;
+        };
+        let has_keyboard = |memory: &egui::Memory| memory.has_focus(Id::new("location_input"));
+        let typing = self.location_dirty && self.context.egui_ctx.memory(has_keyboard);
+        let same_tab = matches!(&self.followed, Some((tab, _)) if *tab == address.0);
+        let same_address = self.followed.as_ref() == Some(&address);
+        if !row_follows(same_tab, same_address, load_ended, typing) {
             return false;
         }
 
-        let current_url_string = window
-            .active_webview()
-            .and_then(|webview| Some(webview.url()?.to_string()));
-        match current_url_string {
-            Some(location) if location != self.location => {
-                self.location = location;
-                true
-            },
-            _ => false,
-        }
+        self.location_dirty = false;
+        let text = row_text(&address.1);
+        let changed = text != self.location;
+        self.location = text.to_owned();
+        self.followed = Some(address);
+        changed
     }
 
     fn update_load_status(&mut self, window: &ServoShellWindow) -> bool {
@@ -821,15 +868,7 @@ impl Gui {
             .map(|webview| webview.load_status())
             .unwrap_or(LoadStatus::Complete);
         let old_status = std::mem::replace(&mut self.load_status, state_status);
-        let status_changed = old_status != self.load_status;
-
-        // When the load status changes, we want the new changes to the URL to start
-        // being reflected in the location bar.
-        if status_changed {
-            self.location_dirty = false;
-        }
-
-        status_changed
+        old_status != self.load_status
     }
 
     fn update_status_text(&mut self, window: &ServoShellWindow) -> bool {
@@ -903,8 +942,11 @@ impl Gui {
         //       because logical OR would short-circuit if any of the functions return true.
         //       We want to ensure that all functions are called. The "bitwise OR" operator
         //       does not short-circuit.
-        self.update_load_status(window)
-            | self.update_location_in_toolbar(window)
+        let load_changed = self.update_load_status(window);
+        let load_ended =
+            load_changed && matches!(self.load_status, LoadStatus::Complete | LoadStatus::Stopped);
+        load_changed
+            | self.update_location_in_toolbar(window, load_ended)
             | self.update_status_text(window)
             | self.update_can_go_back_and_forward(window)
     }

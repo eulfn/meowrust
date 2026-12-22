@@ -280,6 +280,14 @@ impl ServoShellWindow {
         self.set_needs_update();
     }
 
+    /// The tab in front and its address.
+    #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
+    pub(crate) fn active_address(&self) -> Option<(WebViewId, Url)> {
+        let webviews = self.webview_collection.borrow();
+        let tab = webviews.tabs.iter().find(|tab| webviews.is_active(tab))?;
+        Some((webviews.active()?.id(), webviews.url(tab)?))
+    }
+
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
     pub(crate) fn active_tab_index(&self) -> Option<usize> {
         let webviews = self.webview_collection.borrow();

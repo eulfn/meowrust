@@ -55,7 +55,7 @@ use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{
     LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
-    ServoShellWindowId, TopLevelWebViewCreationRequest,
+    ServoShellWindowId,
 };
 
 pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
@@ -490,12 +490,8 @@ impl HeadedWindow {
             .shortcut(CMD_OR_CONTROL, 'L', focus_location)
             .shortcut(Modifiers::ALT, 'D', focus_location)
             .shortcut(CMD_OR_CONTROL, 'T', || {
-                let url = Url::parse("servo:newtab")
-                    .expect("Should be able to unconditionally parse 'servo:newtab' as URL");
-                window.create_and_activate_toplevel_webview(
-                    state.clone(),
-                    TopLevelWebViewCreationRequest::WithUrl(url),
-                );
+                window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
+                focus_location();
             })
             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
             .otherwise(|| handled = false);
