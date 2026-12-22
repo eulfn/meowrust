@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glib::subclass::prelude::*;
 use gstreamer::prelude::*;
@@ -273,6 +273,8 @@ struct State {
     ended: bool,
     /// Where the page last sent the player.
     target: Time,
+    /// Since when that has not reached us.
+    asked: Option<Instant>,
     source: Option<glib::WeakRef<ServoMediaSourceSrc>>,
     pipeline: Option<glib::WeakRef<gstreamer::Element>>,
     shown: bool,
@@ -373,6 +375,7 @@ impl MediaSource {
         let mut state = self.lock();
         let to = time(to);
         state.target = to;
+        state.asked = Some(Instant::now());
         for track in state
             .tracks
             .iter_mut()
@@ -496,6 +499,7 @@ impl MediaSource {
                             let mut state = source.lock();
                             // The player begins with 0, also when the page has sent it elsewhere already.
                             let to = if to == 0 { state.target } else { to as Time };
+                            state.asked = None;
                             let track = &mut state.tracks[n];
                             track.wanted = Some(to);
                             track.sent = None;
@@ -512,14 +516,29 @@ impl MediaSource {
         input
     }
 
-    /// The player has made its source and starts.
-    pub fn attach(&self, source: &ServoMediaSourceSrc, pipeline: &gstreamer::Element) {
+    /// The player has made its source and starts. `tell` hears when it runs dry, and when it goes on.
+    pub fn attach(
+        &self,
+        source: &ServoMediaSourceSrc,
+        pipeline: &gstreamer::Element,
+        tell: impl Fn(bool) + Send + 'static,
+    ) {
         *source.imp().media.lock().unwrap() = Some(self.clone());
         self.lock().pipeline = Some(pipeline.downgrade());
+        // With a thread for each picture FFmpeg holds back as many as there are processors: the picture stops before the
+        // sound does, and a seek to near the end of the data never shows any.
+        // shortcut: one thread, 200 pictures a second at 1080p (H.264). For more: `max-threads`, and a few held back.
+        if let Some(bin) = pipeline.dynamic_cast_ref::<gstreamer::Bin>() {
+            bin.connect_deep_element_added(|_, _, element| {
+                if element.has_property("thread-type") {
+                    element.set_property_from_str("thread-type", "slice");
+                }
+            });
+        }
         let weak = Arc::downgrade(&self.0);
         let _ = std::thread::Builder::new()
             .name("MediaSource".into())
-            .spawn(move || watch(&weak));
+            .spawn(move || watch(&weak, tell));
     }
 
     /// The player is gone.
@@ -539,7 +558,7 @@ fn outs(state: &State) -> Vec<gstreamer_app::AppSrc> {
 
 /// Holds the player when it comes to the end of what is there, and lets it go on when there is more. Without that its clock
 /// runs on, and what comes later is too late to be shown. `GstPlay` does the holding when it is told of "buffering".
-fn watch(weak: &Weak<(Mutex<State>, Condvar)>) {
+fn watch(weak: &Weak<(Mutex<State>, Condvar)>, tell: impl Fn(bool)) {
     let mut held = false;
     loop {
         let Some(shared) = weak.upgrade() else {
@@ -560,6 +579,25 @@ fn watch(weak: &Weak<(Mutex<State>, Condvar)>) {
         let (_, current, pending) = pipeline.state(gstreamer::ClockTime::ZERO);
         let playing =
             current == gstreamer::State::Playing && pending == gstreamer::State::VoidPending;
+        // The player pauses before it seeks, and it is only paused once it has a next picture. There may be none: a decoder
+        // can hold the last ones back. Then it gets one from where it is to go.
+        let (asked, waits, target) = {
+            let state = source.lock();
+            let waits = state.tracks.iter().any(|track| track.wanted.is_some());
+            (state.asked, waits, state.target)
+        };
+        if let Some(asked) = asked.filter(|_| !waits && pending == gstreamer::State::Paused) {
+            // `GstPlay` itself puts a seek off for up to 250 ms.
+            let left = Duration::from_millis(300).saturating_sub(asked.elapsed());
+            if left.is_zero() {
+                source.lock().asked = None;
+                let to = gstreamer::ClockTime::from_nseconds(target as u64);
+                let _ = pipeline.seek_simple(gstreamer::SeekFlags::FLUSH, to);
+            }
+            wait = left.max(Duration::from_millis(10));
+        } else if asked.is_some() {
+            wait = Duration::from_millis(100);
+        }
         if let Some(element) = element.filter(|_| playing || held)
             && let Some(position) = pipeline.query_position::<gstreamer::ClockTime>()
         {
@@ -579,9 +617,11 @@ fn watch(weak: &Weak<(Mutex<State>, Condvar)>) {
                     .src(&element)
                     .build();
                 let _ = element.post_message(message);
+                tell(held);
             }
             if let Some(left) = left.filter(|_| !held) {
-                wait = Duration::from_nanos((left - 40 * MS).clamp(10 * MS, 500 * MS) as u64);
+                let until = (left - 40 * MS).clamp(10 * MS, 500 * MS) as u64;
+                wait = wait.min(Duration::from_nanos(until));
             }
         }
         drop(pipeline);

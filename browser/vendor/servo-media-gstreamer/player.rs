@@ -147,6 +147,8 @@ struct PlayerInner {
     seekable: bool,
     #[ignore_malloc_size_of = "External Type"]
     play_state: gstreamer_play::PlayState,
+    /// meowrust: everything was played, and there was no seek since.
+    at_end: Cell<bool>,
     paused: Cell<bool>,
     can_resume: Cell<bool>,
     playback_rate: Cell<f64>,
@@ -238,6 +240,7 @@ impl PlayerInner {
 
         self.paused.set(false);
         self.can_resume.set(false);
+        self.at_end.set(false);
         self.player.play();
         Ok(())
     }
@@ -259,7 +262,11 @@ impl PlayerInner {
 
         self.paused.set(true);
         self.can_resume.set(true);
-        self.player.pause();
+        // meowrust: a page pauses what has ended, and GstPlay then goes back to the first picture. It does not play any
+        // more; `seek` pauses it.
+        if !(self.at_end.get() && self.play_state == gstreamer_play::PlayState::Stopped) {
+            self.player.pause();
+        }
         Ok(())
     }
 
@@ -291,6 +298,7 @@ impl PlayerInner {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
+        let position = gstreamer::ClockTime::from_nseconds((time * 1_000_000_000.) as u64);
         if self.stream_type == StreamType::MediaSource {
             self.media_source.seek(time);
         } else if let Some(ref metadata) = self.last_metadata &&
@@ -301,9 +309,10 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        let time = time * 1_000_000_000.;
-        self.player
-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+        if self.at_end.take() && self.paused.get() {
+            self.player.pause();
+        }
+        self.player.seek(position);
         Ok(())
     }
 
@@ -719,6 +728,7 @@ impl GStreamerPlayer {
             input_size: 0,
             seekable: true,
             play_state: gstreamer_play::PlayState::Stopped,
+            at_end: Cell::new(false),
             paused: Cell::new(DEFAULT_PAUSED),
             can_resume: Cell::new(DEFAULT_CAN_RESUME),
             playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
@@ -737,7 +747,13 @@ impl GStreamerPlayer {
         let inner = inner.as_ref().unwrap();
         let observer = self.observer.clone();
         // Handle `end-of-stream` signal.
+        let weak_inner = Arc::downgrade(inner);
         signal_adapter.connect_end_of_stream(move |_| {
+            if let Some(inner) = weak_inner.upgrade() {
+                let mut inner = inner.lock().unwrap();
+                inner.at_end.set(true);
+                inner.play_state = gstreamer_play::PlayState::Stopped;
+            }
             let _ = notify!(observer, PlayerEvent::EndOfStream);
         });
 
@@ -1035,7 +1051,13 @@ impl GStreamerPlayer {
                         let source = source
                             .dynamic_cast::<ServoMediaSourceSrc>()
                             .expect("Source element is expected to be a ServoMediaSourceSrc!");
-                        inner.media_source.attach(&source, &inner.player.pipeline());
+                        let observer = observer.clone();
+                        let tell = move |is_dry| {
+                            let event = if is_dry { PlayerEvent::NeedData } else { PlayerEvent::EnoughData };
+                            let _ = notify!(observer, event);
+                        };
+                        let pipeline = inner.player.pipeline();
+                        inner.media_source.attach(&source, &pipeline, tell);
                         let sender_clone = sender.clone();
                         is_ready_clone.call_once(|| {
                             let _ = notify!(sender_clone, Ok(()));

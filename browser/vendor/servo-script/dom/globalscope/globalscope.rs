@@ -105,6 +105,7 @@ use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::trace::{CustomTraceable, HashMapTracedValues};
 use crate::dom::bindings::weakref::{DOMTracker, WeakRef};
 use crate::dom::blob::Blob;
+use crate::dom::media::mediasource::MediaSource;
 use crate::dom::dedicatedworkerglobalscope::{
     DedicatedWorkerControlMsg, DedicatedWorkerGlobalScope,
 };
@@ -184,6 +185,9 @@ pub(crate) struct GlobalScope {
 
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
+
+    /// meowrust: the addresses that `URL.createObjectURL` gave to a `MediaSource`, which stays on its thread.
+    media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<MediaSource>>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -430,6 +434,7 @@ impl GlobalScope {
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
+            media_source_urls: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
@@ -1533,6 +1538,21 @@ impl GlobalScope {
 
     fn track_blob_info(&self, blob_info: BlobInfo, blob_id: BlobId) {
         self.blob_state.borrow_mut().insert(blob_id, blob_info);
+    }
+
+    /// meowrust: <https://w3c.github.io/media-source/#dom-url-createobjecturl>
+    pub(crate) fn add_media_source_url(&self, url: String, media_source: &MediaSource) {
+        let mut urls = self.media_source_urls.borrow_mut();
+        urls.insert(url, Dom::from_ref(media_source));
+    }
+
+    pub(crate) fn media_source_of_url(&self, url: &str) -> Option<DomRoot<MediaSource>> {
+        let urls = self.media_source_urls.borrow();
+        urls.get(url).map(|media_source| media_source.as_rooted())
+    }
+
+    pub(crate) fn remove_media_source_url(&self, url: &str) -> bool {
+        self.media_source_urls.borrow_mut().remove(url).is_some()
     }
 
     /// Start tracking a blob
