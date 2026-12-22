@@ -1347,8 +1347,6 @@ where
                 self.handle_allow_navigation_response(pipeline_id, allowed);
             },
             // Load a new page from a typed url
-            // If there is already a pending page (self.pending_changes), it will not be overridden;
-            // However, if the id is not encompassed by another change, it will be.
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
 
@@ -1364,46 +1362,57 @@ where
                     .get_mut(&webview_id)
                     .map(|webview| webview.remove_pending_changes_for_browsing_context_id(ctx_id))
                     .unwrap_or_default();
-                let mut first_page = None;
+                let mut taken_over = None;
                 for change in superseded {
                     self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
-                    first_page = change
-                        .new_browsing_context_info
-                        .map(|info| (info, change.viewport_details))
-                        .or(first_page);
+                    if change.new_browsing_context_info.is_some() ||
+                        matches!(change.replace, Some(NeedsToReload::Yes(..)))
+                    {
+                        taken_over = Some(change);
+                    }
                 }
-                let pipeline_id = match (self.browsing_contexts.get(&ctx_id), first_page) {
-                    (Some(ctx), _) => ctx.pipeline_id,
-                    // A new tab, and it was its first page that waited.
-                    (None, Some((info, viewport_details))) => {
-                        let new_pipeline_id = PipelineId::new();
-                        let is_private = info.is_private;
-                        if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                            webview.add_pending_change(SessionHistoryChange {
-                                webview_id,
-                                browsing_context_id: ctx_id,
-                                new_pipeline_id,
-                                replace: None,
-                                new_browsing_context_info: Some(info),
-                                viewport_details,
-                            });
-                        }
-                        return self.new_pipeline(
-                            new_pipeline_id,
-                            ctx_id,
-                            webview_id,
-                            None,
-                            None,
-                            viewport_details,
-                            load_data,
-                            is_private,
-                            TargetSnapshotParams::default(),
-                            None,
-                        );
-                    },
-                    (None, None) => {
-                        return warn!("{}: LoadUrl for unknown browsing context", webview_id);
-                    },
+                let context = self.browsing_contexts.get(&ctx_id);
+                // Some loads cannot just be dropped, and the new one takes their place: a new tab's first page, and one the
+                // history has already moved to (Back to a page that was thrown away, or the page shown after a crash).
+                // `load_url` would add a step from the page still on screen, and close it as part of the old way forward.
+                if let Some(mut change) = taken_over {
+                    let (opener, is_private) = if let Some(ctx) = context {
+                        change.viewport_details = ctx.viewport_details;
+                        load_data.inherited_upgrade_insecure_navigations_set =
+                            ctx.upgrade_insecure_navigations_set.clone();
+                        let pipeline = self.pipelines.get(&ctx.pipeline_id);
+                        (pipeline.and_then(|pipeline| pipeline.opener), ctx.is_private)
+                    } else {
+                        // The window may have changed its size while the first page waited.
+                        let resized = self
+                            .webviews
+                            .get_mut(&webview_id)
+                            .and_then(|webview| webview.take_pending_viewport_details(&ctx_id));
+                        change.viewport_details = resized.unwrap_or(change.viewport_details);
+                        let info = change.new_browsing_context_info.as_ref();
+                        (None, info.is_some_and(|info| info.is_private))
+                    };
+                    change.new_pipeline_id = PipelineId::new();
+                    let (new_pipeline_id, viewport_details) =
+                        (change.new_pipeline_id, change.viewport_details);
+                    if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                        webview.add_pending_change(change);
+                    }
+                    return self.new_pipeline(
+                        new_pipeline_id,
+                        ctx_id,
+                        webview_id,
+                        None,
+                        opener,
+                        viewport_details,
+                        load_data,
+                        is_private,
+                        TargetSnapshotParams::default(),
+                        None,
+                    );
+                }
+                let Some(pipeline_id) = context.map(|ctx| ctx.pipeline_id) else {
+                    return warn!("{}: LoadUrl for unknown browsing context", webview_id);
                 };
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
