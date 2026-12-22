@@ -2571,7 +2571,7 @@ impl Element {
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-attributes-remove>
-    fn remove_first_matching_attribute<F>(
+    pub(crate) fn remove_first_matching_attribute<F>(
         &self,
         cx: &mut JSContext,
         find: F,

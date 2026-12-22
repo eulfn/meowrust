@@ -7141,3 +7141,29 @@ Limits: pasted text comes in as plain text. In an editable box the arrow keys, H
 Verify: `browser/tests/controls.rs`, `an_event_stream_that_breaks_off_connects_again` in `browser/tests/headless.rs`,
 `a_key_leads_to_an_entry_of_a_menu`; by hand with `~/orch/lab/window/site/controls.html`.
 Date: 2026-12-22.
+
+## D591: What kept Discord's sign-in page blank
+
+Found by printing what Discord's WebAssembly module asked of the browser last (`~/orch/lab/servo/trace/wasm.js`):
+
+- The page stores files with the Cache API, and its module stops when `caches.open()` gives something that is no `Cache`. Servo
+  0.9.0 has `caches` behind the switch for service workers, and nothing can be stored in it. Now `caches` is there without the
+  switch, with `match`, `matchAll`, `put`, `delete` and `keys`. **What is stored lives in the page and ends with it.** A page has
+  to expect that a browser empties a cache, so it loads the files again. Servo is building its own; take that when it can store
+  a response.
+- The QR code was made and not drawn. Servo hands an inline `<svg>` to its painter as XML and writes `xmlns` itself, so a
+  drawing that names it too had it twice, which is not XML, and nothing was drawn. The same goes for names XML does not know,
+  like `@click`. Such attributes are left out of the copy now. Many icons on the web are written this way.
+- A change inside a drawing (a colour, a path) was not shown until the outer element changed. Now it is.
+- The browser did not end after Discord's page. SpiderMonkey works on WebAssembly in other threads and, when a page's engine
+  ends, waits until it has each of those tasks back. Servo put the finished ones into a queue that nobody read any more by
+  then, and a module that never arrived in full was never finished. Now the waiting ones are run as cancelled, the unfinished
+  modules are ended, and later ones go straight back. The function for that is not in Servo's glue code, so it is bound by its
+  C++ name: a SpiderMonkey without it does not link.
+
+Limits: no `cache.add()` and `addAll()`, no `Vary`, no sharing between a page and its workers. A drawing is painted anew at each
+change, so an animated one costs more than in other browsers.
+
+Verify: `browser/tests/controls.rs`, `a_module_that_never_arrives_does_not_hold_the_browser` in `browser/tests/headless.rs`; by
+hand with `~/orch/lab/window/site/svg.html`, `svg2.html` and https://discord.com/login.
+Date: 2026-12-22.

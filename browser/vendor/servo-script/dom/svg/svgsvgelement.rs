@@ -103,6 +103,7 @@ impl SVGSVGElement {
         }
 
         self.process_use_elements(cx, &cloned_node);
+        Self::leave_out_what_is_not_xml(cx, &cloned_node);
 
         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -116,6 +117,42 @@ impl SVGSVGElement {
             Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
             Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
         };
+    }
+
+    /// meowrust: one fault in the XML and nothing is drawn. The serializer writes `xmlns` itself, so the page's own would be
+    /// there twice. HTML also allows names that XML does not: `@click`, or `x-on:click` with a prefix that nothing declares.
+    fn leave_out_what_is_not_xml(cx: &mut JSContext, root_node: &Node) {
+        let mut declared = vec!["xml".to_owned(), "xmlns".to_owned()];
+        for node in root_node.traverse_preorder(ShadowIncluding::No) {
+            let Some(element) = node.downcast::<Element>() else {
+                continue;
+            };
+            for attr in element.attrs().borrow().iter() {
+                if *attr.namespace() == ns!(xmlns) {
+                    declared.push(attr.local_name().to_string());
+                } else if let Some(prefix) = attr.local_name().strip_prefix("xmlns:") {
+                    declared.push(prefix.to_owned());
+                }
+            }
+            while element
+                .remove_first_matching_attribute(cx, |attr| {
+                    let name = &**attr.local_name();
+                    let prefix = name.split_once(':').map(|(prefix, _)| prefix);
+                    name == "xmlns" ||
+                        *attr.namespace() == ns!() &&
+                            (!name.starts_with(|c: char| c.is_alphabetic() || c == '_') ||
+                                prefix.is_some_and(|prefix| !declared.iter().any(|d| d == prefix)))
+                })
+                .is_some()
+            {}
+        }
+    }
+
+    /// meowrust: something in the drawing changed.
+    pub(crate) fn content_changed(&self, no_gc: &NoGC) {
+        if self.cached_serialized_data_url.borrow().is_some() {
+            self.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
+        }
     }
 
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {

@@ -1,4 +1,5 @@
-//! Menus, editable boxes and the clipboard, tried on the engine itself. The clipboard is one of the test's own.
+//! Menus, editable boxes, the clipboard, drawings and caches, tried on the engine itself. The clipboard is one of the test's
+//! own.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -6,6 +7,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
 use dpi::PhysicalSize;
+use euclid::{Box2D, Size2D};
 use servo::{
     ClipboardDelegate, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent,
     JSValue, Key, KeyState, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
@@ -58,7 +60,9 @@ impl ClipboardDelegate for Desk {
 
 const PAGE: &str = "<!doctype html><style>body > * { position: absolute; left: 0; width: 200px; height: 30px; margin: 0 }</style>
 <body><select style='top:0'><option>one<option>two</select><div contenteditable style='top:50px'></div>
-<button style='top:100px'>copy</button><p style='top:150px'>text</p><script>
+<button style='top:100px'>copy</button><p style='top:150px'>text</p>
+<svg xmlns='http://www.w3.org/2000/svg' @click='x' x-on:click='x' style='top:200px' viewBox='0 0 20 3'>
+<path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -90,7 +94,7 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         done()
     };
     let desk = Rc::new(Desk::default());
-    let tab = WebViewBuilder::new(&servo, context)
+    let tab = WebViewBuilder::new(&servo, context.clone())
         .url(Url::from_file_path(&page).unwrap())
         .delegate(desk.clone())
         .clipboard_delegate(desk.clone())
@@ -155,6 +159,42 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     ctrl("x");
     assert_eq!(ask("box.textContent"), "");
     assert_eq!(*desk.clipboard.borrow(), "abc");
+
+    // A drawing that names its namespace, and one that changes when it is there.
+    let colours = || {
+        tab.paint();
+        let picture = context
+            .read_to_image(Box2D::from_size(Size2D::new(900, 300)))
+            .unwrap();
+        [50, 150].map(|x| picture.get_pixel(x, 215).0[..3].to_vec())
+    };
+    spin(300, &|| false);
+    assert_eq!(colours(), [[255, 0, 0]; 2]);
+    ask("document.querySelector('g path').setAttribute('fill', '#00f')");
+    spin(500, &|| false);
+    assert_eq!(colours(), [[255, 0, 0], [0, 0, 255]]);
+
+    // Discord's module stops at the first of these that is not so.
+    ask("(async () => {
+        const store = await caches.open('a'), again = await caches.open('a'), out = [store instanceof Cache];
+        await store.put('https://a.test/x?1', new Response('one', { status: 201, headers: { kind: 'k' } }));
+        for (const from of [again, again, caches]) {
+            const got = await from.match('https://a.test/x?1#part');
+            out.push(await got.text(), got.status, got.headers.get('kind'));
+        }
+        out.push(await store.match('https://a.test/x'), (await store.match('https://a.test/x', { ignoreSearch: true })).status);
+        await store.put('https://a.test/x?1', new Response('two'));
+        out.push((await store.keys()).map(request => request.url), (await store.matchAll()).length, await caches.keys());
+        out.push(await store.put('https://a.test/', new Response('', { status: 206 })).catch(error => error.name));
+        out.push(await store.delete('https://a.test/x?1'), await store.delete('https://a.test/x?1'), (await store.keys()).length);
+        out.push(await caches.delete('a'), await caches.has('a'));
+        window.kept = out.join();
+    })().catch(error => window.kept = String(error))");
+    spin(1000, &|| false);
+    assert_eq!(
+        ask("String(window.kept)"),
+        "true,one,201,k,one,201,k,one,201,k,,201,https://a.test/x?1,1,a,TypeError,true,false,0,true,false"
+    );
 
     // Text that is not in such a box stays.
     let reads = desk.reads.get();

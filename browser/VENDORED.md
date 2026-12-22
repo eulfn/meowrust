@@ -44,3 +44,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   cut and "select all" in editable boxes (`dom/document/editing.rs`), pages write the clipboard only after a click and never
   read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`). Tests:
   `tests/controls.rs`, `tests/headless.rs`.
+  Also: the Cache API, in the page's memory (`dom/serviceworker/cache.rs`, `cachestorage.rs`, their files in
+  `servo-script-bindings/webidls`, and `codegen/codegen.py` for a method named `match`); inline SVG with `xmlns` or with a later
+  change (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
+  (`runtime/script_runtime.rs`). Tests: the same two files.

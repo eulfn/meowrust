@@ -192,6 +192,38 @@ fn an_event_stream_that_breaks_off_connects_again() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// Discord's page has such a module. The engine waited for it, and the browser stayed without a window.
+#[test]
+fn a_module_that_never_arrives_does_not_hold_the_browser() {
+    let (address, _) = serve(|_| {
+        let page = "<script>WebAssembly.compileStreaming(new Response(new ReadableStream(), \
+             { headers: { 'Content-Type': 'application/wasm' } })).catch(() => {})</script>";
+        response("text/html", page)
+    });
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("module-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let mut command = browser(&home);
+    let picture = home.join("page.png");
+    let mut running = command
+        .args(["-x", "-o"])
+        .arg(&picture)
+        .arg(address)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut ended = None;
+    while ended.is_none() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(50));
+        ended = running.try_wait().unwrap();
+    }
+    let _ = running.kill();
+    let _ = running.wait();
+    assert!(picture.exists());
+    assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+    fs::remove_dir_all(&home).unwrap();
+}
+
 /// Runs the browser until `done`, then kills it.
 fn run_until(browser: &mut Command, done: impl Fn() -> bool) {
     let mut running = browser.spawn().unwrap();
