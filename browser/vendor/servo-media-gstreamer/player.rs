@@ -168,7 +168,9 @@ struct PlayerInner {
     #[conditional_malloc_size_of]
     is_over: Arc<AtomicBool>,
     /// meowrust: where the page's last jump goes, until it is there.
-    wanted: Option<f64>,
+    /// With a lock of its own, for the end of a jump asks for it.
+    #[ignore_malloc_size_of = "One number"]
+    wanted: Arc<Mutex<Option<f64>>>,
     /// meowrust: what the page hands over, for `StreamType::MediaSource`.
     #[ignore_malloc_size_of = "External Type"]
     media_source: MediaSource,
@@ -307,7 +309,7 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        self.wanted = Some(time);
+        *self.wanted.lock().unwrap() = Some(time);
         // meowrust: a page says how long its `MediaSource` is, and the largest number is not a time.
         let position = ((time * 1_000_000_000.) as u64).min(i64::MAX as u64);
         self.player
@@ -746,7 +748,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             is_over: Arc::new(AtomicBool::new(false)),
-            wanted: None,
+            wanted: Default::default(),
             media_source: self.media_source.clone(),
         })));
 
@@ -801,13 +803,15 @@ impl GStreamerPlayer {
             }
         });
 
-        let weak_inner = Arc::downgrade(inner);
+        let wanted = inner.lock().unwrap().wanted.clone();
         let observer = self.observer.clone();
         // Handle `seek-done` signal.
         signal_adapter.connect_seek_done(move |_, position| {
             // meowrust: the page knows its jump by the time it asked for. In Ogg it lands where a page of the file begins.
-            let wanted = weak_inner.upgrade().and_then(|inner| inner.lock().unwrap().wanted.take());
-            let _ = notify!(observer, PlayerEvent::SeekDone(wanted.unwrap_or(position.seconds_f64())));
+            // `GstPlay` holds a lock of its own here, and the page's thread waits for that one with `PlayerInner` locked: to
+            // lock `PlayerInner` here would hold both for good.
+            let time = wanted.lock().unwrap().take();
+            let _ = notify!(observer, PlayerEvent::SeekDone(time.unwrap_or(position.seconds_f64())));
         });
 
         // Handle `media-info-updated` signal.

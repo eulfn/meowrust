@@ -101,6 +101,15 @@ const plain = async () => {
     const seen = new Set();
     for (const start = performance.now(); performance.now() - start < 1000; await pause(10)) seen.add(video.currentTime);
     if (seen.size < 10) throw `the time in one second: ${[...seen]}`;
+    // The speed is set all the time while jumps end: the two waited for each other, and the page stood still for good.
+    for (const start = performance.now(); performance.now() - start < 4000;) {
+        video.currentTime = video.currentTime > 3 ? 1 : 4;
+        for (let n = 0; n < 40; n++) {
+            for (let i = 0; i < 100; i++) video.playbackRate = i % 2 ? 1 : 1.5;
+            await pause(0);
+        }
+        await until('a jump among many is over', () => !video.seeking);
+    }
     video.currentTime = 5;
     await until('a plain one ends', () => log.includes('ended'));
     await pause(300);
