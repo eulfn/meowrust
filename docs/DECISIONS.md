@@ -7064,3 +7064,17 @@ Not covered: letters outside ASCII in a name become `_`.
 
 Verify: `browser/tests/downloads.rs`; by hand with `~/orch/lab/window/site/made.html`.
 Date: 2026-12-22.
+
+## D588: Closing the browser waits once for a file on its way
+
+Why: closing the last window, or its last tab, ended a running download without a word, and there is no going on after a break.
+
+How: the first time nothing closes and the row of files says why. Closing again within ten seconds does it. No window of its own
+for the question: it would need an answer also from whoever only wants the browser gone, and the second press is the same move.
+
+- It asks only when the browser would end: with another window open the file goes on by itself.
+- Files that wait for "Save" do not count, as nothing of them is on the disk. Nor does a file that is saved or failed.
+- Ctrl+Q, Ctrl+W, a tab's X and the window's X all ask. A page that closes itself, and a kill, do not.
+
+Verify: `closing_waits_once_for_a_file_on_its_way`; by hand with `~/orch/lab/window/site/files.html`.
+Date: 2026-12-22.

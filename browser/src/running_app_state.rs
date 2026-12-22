@@ -412,6 +412,15 @@ impl RunningAppState {
         self.gamepad_delegate.clone()
     }
 
+    /// Whether `window` closes at the user's wish. Not at once if that ends the browser and a file with it.
+    pub(crate) fn may_close(&self, window: &ServoShellWindow) -> bool {
+        let may = self.windows.borrow().len() > 1 || downloads::may_close();
+        if !may {
+            window.set_needs_repaint();
+        }
+        may
+    }
+
     pub(crate) fn schedule_exit(&self) {
         // When explicitly required to shutdown, unset webdriver port
         // which allows normal shutdown.
