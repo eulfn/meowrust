@@ -7192,3 +7192,33 @@ a drawing (`foreignObject`) are not drawn. Every inline drawing is looked at aft
 Verify: `browser/tests/controls.rs`, the two tests `an_icon_that_changes_...` in `browser/tests/headless.rs`; by hand with
 `~/orch/lab/window/site/svg3.html`, `twins.html` and https://github.com/servo/servo.
 Date: 2026-12-22.
+
+## D593: Pages can hand over video themselves (`MediaSource`)
+
+YouTube, and nearly every site with long videos, does not give the browser an address. Its script fetches pieces of picture and
+sound and hands them over. Servo has no `MediaSource`, so YouTube showed its page and an error in place of the video.
+
+The page's side is after servo PR 47269 (closed, not merged), with more than one buffer. The player's side is ours. Two other ways were tried
+first: the PR gives the bytes to the player as they come, and then WebM cannot be sought in; GStreamer's own library for this
+(`gstmse`) locks up with two buffers.
+
+- What a page appends is cut into frames by GStreamer's own readers of mp4 and WebM, and kept by time. So pieces can come in any
+  order, replace others (another quality in the middle of a video) and be taken away.
+- The player gets one input for each track and at most a second ahead, so a new quality is seen soon.
+- Where the data ends the player is held, and goes on by itself. `waiting`, `readyState` and `buffered` say so to the page.
+- 150 MB of picture and 12 MB of sound are kept for each buffer. Then what was played is let go, and when that is not enough the
+  page is told that it is full.
+- H.264 is decoded on one thread. With more, FFmpeg holds back a picture for each: the picture stopped before the sound did, and a
+  jump to near the end of the data never ended. One thread does 1080p at 200 pictures a second and takes half the power.
+- A jump while the player has nothing left could hang: `GstPlay` pauses before it seeks, and is only paused once it has a next
+  picture. After 300 ms it gets one from the new place.
+
+Found on the way, for every video: it went back to the first picture when it had ended, `play()` on one that plays paused it, and
+`waiting` never came. All three are repaired.
+
+Limits: no `MediaSource` in workers or as `srcObject`, no lists of tracks, no copy protection (EME). `currentTime` moves
+every half second, as it does for all videos. AV1 at 1080p and 60 pictures a second takes two processors.
+
+Verify: `browser/tests/media_source.rs`; by hand https://www.youtube.com/watch?v=aqz-KE-bpKQ: play, pause, jump, 1080p, full screen,
+another video.
+Date: 2026-12-22.

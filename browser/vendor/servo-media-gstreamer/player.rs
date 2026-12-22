@@ -147,8 +147,6 @@ struct PlayerInner {
     seekable: bool,
     #[ignore_malloc_size_of = "External Type"]
     play_state: gstreamer_play::PlayState,
-    /// meowrust: everything was played, and there was no seek since.
-    at_end: Cell<bool>,
     paused: Cell<bool>,
     can_resume: Cell<bool>,
     playback_rate: Cell<f64>,
@@ -240,7 +238,6 @@ impl PlayerInner {
 
         self.paused.set(false);
         self.can_resume.set(false);
-        self.at_end.set(false);
         self.player.play();
         Ok(())
     }
@@ -262,11 +259,7 @@ impl PlayerInner {
 
         self.paused.set(true);
         self.can_resume.set(true);
-        // meowrust: a page pauses what has ended, and GstPlay then goes back to the first picture. It does not play any
-        // more; `seek` pauses it.
-        if !(self.at_end.get() && self.play_state == gstreamer_play::PlayState::Stopped) {
-            self.player.pause();
-        }
+        self.player.pause();
         Ok(())
     }
 
@@ -309,9 +302,6 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        if self.at_end.take() && self.paused.get() {
-            self.player.pause();
-        }
         self.player.seek(position);
         Ok(())
     }
@@ -728,7 +718,6 @@ impl GStreamerPlayer {
             input_size: 0,
             seekable: true,
             play_state: gstreamer_play::PlayState::Stopped,
-            at_end: Cell::new(false),
             paused: Cell::new(DEFAULT_PAUSED),
             can_resume: Cell::new(DEFAULT_CAN_RESUME),
             playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
@@ -747,15 +736,17 @@ impl GStreamerPlayer {
         let inner = inner.as_ref().unwrap();
         let observer = self.observer.clone();
         // Handle `end-of-stream` signal.
-        let weak_inner = Arc::downgrade(inner);
-        signal_adapter.connect_end_of_stream(move |_| {
-            if let Some(inner) = weak_inner.upgrade() {
-                let mut inner = inner.lock().unwrap();
-                inner.at_end.set(true);
-                inner.play_state = gstreamer_play::PlayState::Stopped;
-            }
-            let _ = notify!(observer, PlayerEvent::EndOfStream);
-        });
+        // meowrust: GstPlay does not hear of the end. A page pauses what has ended, and GstPlay would then go back to the
+        // first picture, and take the end of that seek for the end of the page's next one.
+        if let Some(bus) = inner.lock().unwrap().player.pipeline().bus() {
+            bus.set_sync_handler(move |_, message| {
+                if !matches!(message.view(), gstreamer::MessageView::Eos(_)) {
+                    return gstreamer::BusSyncReply::Pass;
+                }
+                let _ = notify!(observer, PlayerEvent::EndOfStream);
+                gstreamer::BusSyncReply::Drop
+            });
+        }
 
         let observer = self.observer.clone();
         // Handle `error` signal

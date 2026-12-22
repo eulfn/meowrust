@@ -2630,7 +2630,9 @@ impl HTMLMediaElement {
         }
 
         // meowrust: the last position that was told is from before the end.
-        if self.media_source.get().is_some() {
+        if self.duration.get().is_finite() &&
+            self.direction_of_playback() == PlaybackDirection::Forwards
+        {
             self.current_playback_position.set(self.duration.get());
             self.official_playback_position.set(self.duration.get());
         }
@@ -3025,7 +3027,8 @@ impl HTMLMediaElement {
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
-        if self.seeking.get() {
+        // meowrust: or if it is at the end, which the player says a little less exactly.
+        if self.seeking.get() || self.ended_playback(LoopCondition::Ignored) {
             return;
         }
 

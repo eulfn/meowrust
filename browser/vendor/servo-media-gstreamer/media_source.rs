@@ -375,7 +375,7 @@ impl MediaSource {
         let mut state = self.lock();
         let to = time(to);
         state.target = to;
-        state.asked = Some(Instant::now());
+        state.asked = state.shown.then(Instant::now);
         for track in state
             .tracks
             .iter_mut()

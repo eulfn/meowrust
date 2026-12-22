@@ -29,9 +29,9 @@ const video = document.querySelector('video'), log = [], times = [];
 for (const name of ['waiting', 'playing', 'canplay', 'seeked', 'ended', 'error', 'pause'])
     video.addEventListener(name, () => { log.push(name); times.push(`${name} at ${video.currentTime.toFixed(2)} state ${video.readyState} have ${ranges(video)}`); });
 // `currentTime` moves every half second only: this is where the video is while it plays.
-let told = 0;
-video.addEventListener('timeupdate', () => told = performance.now());
-const now = () => video.currentTime + (performance.now() - told) / 1000;
+let told = [0, 0];
+video.addEventListener('timeupdate', () => told = [video.currentTime, performance.now()]);
+const now = () => told[0] + (performance.now() - told[1]) / 1000;
 const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
 const pieces = (data, webm) => {
     const mark = webm ? [0x1f, 0x43, 0xb6, 0x75] : [0x6d, 0x6f, 0x6f, 0x66], at = [];
@@ -73,7 +73,7 @@ const goes_back = async (to) => {
 const plain = async () => {
     log.length = 0;
     video.src = FILE;
-    await heard(video, 'loadedmetadata');
+    await until('can be sought', () => video.seekable.length && video.readyState > 2);
     video.currentTime = 5;
     await video.play();
     await until('a plain one ends', () => log.includes('ended'));
@@ -125,7 +125,9 @@ const play = async (webm) => {
     await add(one, picture[3]);
     await until('goes on', () => video.currentTime > 2.4);
 
-    // A seek to where nothing is yet.
+    // A seek to where nothing is yet, and the player has no next picture either.
+    log.length = 0;
+    await until('runs dry again', () => log.includes('waiting'));
     log.length = 0;
     video.currentTime = 4.5;
     is('seeking', video.seeking, true);
@@ -139,8 +141,10 @@ const play = async (webm) => {
     // Another quality in the middle, and a part taken away.
     if (webm) {
         const larger = pieces(bytes(CLIPS['larger.webm']), true);
-        video.currentTime = 3;
+        // First the data: what the player has read ahead already stays as it was, up to the next key frame.
         await add(one, larger[0], ...larger.slice(5));
+        video.currentTime = 3;
+        await until('has the old size', () => !video.seeking && video.videoWidth === 160);
         await until('has the other size', () => video.videoWidth === 320);
         near('the other size', now(), 4);
     }
