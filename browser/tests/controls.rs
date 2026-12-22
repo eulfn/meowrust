@@ -298,6 +298,28 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         "true,one,201,k,one,201,k,one,201,k,,201,https://a.test/x?1,1,a,TypeError,true,false,0,true,false"
     );
 
+    // Where a part of a text stands: in letters from the left, in lines from the top, and how many letters wide.
+    ask("document.body.insertAdjacentHTML('afterbegin', `<div style='top:260px; width:600px; font:16px/20px monospace;
+        white-space:pre-line'>one two\nthree <b>four</b> five<i style='display:none'>six</i></div>`)");
+    assert_eq!(
+        ask("(() => {
+            const box = document.body.firstChild, [first, bold, last, hidden] = box.childNodes, range = document.createRange();
+            const boxes = () => [...range.getClientRects()], out = [], [four] = bold.childNodes;
+            range.setStart(first, 0), range.setEnd(first, 7);
+            const [line] = boxes(), letter = line.width / 7;
+            const places = () => boxes().map(({ left, top, width }) =>
+                [(left - line.left) / letter, (top - line.top) / 20, width / letter].map(Math.round).join(' ')).join();
+            const at = (from, start, to, end) => (range.setStart(from, start), range.setEnd(to, end), out.push(places()));
+            at(first, 4, first, 7), at(first, 4, first, 11), at(first, 5, first, 5), at(first, 12, last, 3);
+            at(box, 1, box, 2), at(hidden.firstChild, 0, hidden.firstChild, 3);
+            box.style.height = '20px', box.style.overflow = 'hidden', box.scrollTop = 20;
+            at(four, 1, four, 4);
+            box.remove();
+            return out.join(' | ');
+        })()"),
+        "4 0 3 | 4 0 3,0 1 3 | 5 0 0 | 4 1 2,6 1 4,10 1 3 | 6 1 4 |  | 7 0 3"
+    );
+
     // Text that is not in such a box stays.
     let reads = desk.reads.get();
     click(115.0);

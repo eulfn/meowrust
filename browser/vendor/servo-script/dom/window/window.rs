@@ -83,7 +83,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
-use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
+use servo_base::text::{RangeAny, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
 #[cfg(feature = "bluetooth")]
 use servo_bluetooth_traits::BluetoothRequest;
 #[cfg(feature = "webgl")]
@@ -3236,6 +3236,19 @@ impl Window {
         self.layout
             .borrow()
             .query_box_areas(node.to_trusted_node_address(), area)
+    }
+
+    /// meowrust: where the letters of `range` stand in `text`, one box for each line (D604).
+    pub(crate) fn text_boxes_query(
+        &self,
+        cx: &mut JSContext,
+        text: &Node,
+        range: RangeAny<Utf32CodeUnits>,
+    ) -> CSSPixelRectVec {
+        self.layout_reflow(cx, QueryMsg::BoxAreas);
+        self.layout
+            .borrow()
+            .query_text_boxes(text.to_trusted_node_address(), range)
     }
 
     pub(crate) fn client_rect_query(&self, cx: &mut JSContext, node: &Node) -> Rect<i32, CSSPixel> {

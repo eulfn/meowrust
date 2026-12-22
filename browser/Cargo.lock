@@ -8044,8 +8044,6 @@ dependencies = [
 [[package]]
 name = "servo-layout-api"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb0ffcdadcd444f975910031373304f0b1f6185aa9f09ae4079667690b8994b4"
 dependencies = [
  "accesskit",
  "app_units",

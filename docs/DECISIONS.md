@@ -7399,3 +7399,20 @@ Not covered: editable boxes (`contenteditable`), as Discord's message box is one
 
 Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/undo.sh`.
 Date: 2026-12-23.
+
+## D604: A range over text says where it is
+
+`getClientRects()` and `getBoundingClientRect()` of a `Range` are how a page puts a menu, a comment or a cursor beside selected text,
+and how it scrolls to a word. Servo gave no box at all for text. A range that began and ended in one node gave the boxes of
+everything after it on the page instead.
+
+- Each line of the selected part of a text gives one box, as wide as its letters: the same sum the painter uses for a selection.
+- A place between two letters gives one box without width.
+- An element that lies in the range as a whole gives its own boxes, and what is in it is not counted again, as in other browsers.
+
+This needs one more question to the layout, so `servo-layout-api`, the 2000 lines between page and layout, is now carried too.
+
+Limits, the painter's too: in text from right to left or from top to bottom the line is right, the place in it is not.
+
+Verify: `browser/tests/controls.rs`.
+Date: 2026-12-23.
