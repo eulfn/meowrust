@@ -58,6 +58,7 @@ use winit::window::Window;
 
 use crate::desktop::event_loop::AppEvent;
 use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
+use crate::desktop::suggestions::Suggestions;
 use crate::desktop::webview_widget::WebViewWidget;
 use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
@@ -83,6 +84,8 @@ pub struct Gui {
 
     /// The tab and the address the address row took its text from.
     followed: Option<(WebViewId, Url)>,
+
+    suggestions: Suggestions,
 
     /// Whether the page in front has a bookmark.
     bookmarked: bool,
@@ -154,7 +157,7 @@ fn the_address_row_follows_the_page_but_not_while_someone_types() {
     assert!(!row_follows(true, false, false, true));
 }
 
-fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
+pub(super) fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
     if input.chars().count() > max_length {
         let truncated: String = input.chars().take(max_length.saturating_sub(1)).collect();
         format!("{}…", truncated)
@@ -322,6 +325,7 @@ impl Gui {
             location: row_text(&initial_url).to_owned(),
             location_dirty: false,
             followed: None,
+            suggestions: Default::default(),
             bookmarked: false,
             focus_location: row_text(&initial_url).is_empty(),
             load_status: LoadStatus::Complete,
@@ -366,12 +370,12 @@ impl Gui {
         self.toolbar_height
     }
 
-    /// Return true iff the given position is over the egui toolbar.
+    /// Return true iff the given position is over the egui toolbar, or the list that hangs from it.
     pub(crate) fn is_in_egui_toolbar_rect(
         &self,
         position: Point2D<f32, DeviceIndependentPixel>,
     ) -> bool {
-        position.y < self.toolbar_height.get()
+        position.y < self.toolbar_height.get() || self.suggestions.covers(position.x, position.y)
     }
 
     /// Create a frameless button with square sizing, as used in the toolbar.
@@ -603,6 +607,9 @@ impl Gui {
                                     toggle_bookmark = star.clicked();
 
                                     let location_id = egui::Id::new("location_input");
+                                    if ui.memory(|memory| memory.has_focus(location_id)) {
+                                        self.suggestions.take_arrows(ui);
+                                    }
                                     let location_field = ui.add_sized(
                                         ui.available_size(),
                                         egui::TextEdit::singleline(location)
@@ -612,6 +619,7 @@ impl Gui {
 
                                     if location_field.changed() {
                                         *location_dirty = true;
+                                        self.suggestions.look_up(location);
                                     }
                                     // Handle adddress bar shortcut.
                                     if std::mem::take(focus_location)
@@ -648,13 +656,16 @@ impl Gui {
                                         window.set_needs_update();
                                     }
                                     // Navigate to address when enter is pressed in the address bar.
-                                    if location_field.lost_focus()
-                                        && ui.input(|i| i.clone().key_pressed(Key::Enter))
+                                    let entered = location_field.lost_focus()
+                                        && ui.input(|i| i.clone().key_pressed(Key::Enter));
+                                    let go = entered.then(|| self.suggestions.answer(location));
+                                    if let Some(go) =
+                                        go.or_else(|| self.suggestions.show(&location_field))
                                     {
                                         *location_dirty = false;
                                         self.webview_widget_focused = true;
                                         window.queue_user_interface_command(
-                                            UserInterfaceCommand::Go(location.clone()),
+                                            UserInterfaceCommand::Go(go),
                                         );
                                     }
                                 },
@@ -906,6 +917,7 @@ impl Gui {
         }
 
         self.location_dirty = false;
+        self.suggestions.clear();
         let text = row_text(&address.1);
         let changed = text != self.location;
         self.location = text.to_owned();

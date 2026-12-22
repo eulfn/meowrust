@@ -6954,3 +6954,19 @@ terminal. Wayland lets no window come to the front by itself, there the desktop 
 
 Verify: `browser/tests/headless.rs::a_second_start_leaves_the_profile_to_the_browser_that_runs`.
 Date: 2026-12-22.
+
+## D583: The browser on Servo lists matches under the address row, and Enter opens what was typed
+
+Why: the older browser lists matches from the history and the bookmarks while someone types; the new one has the same files since
+D581 and showed nothing.
+
+How: up to six matches from `Store::suggestions`, read from the user's own files at each change of the text; nothing typed is
+sent anywhere. Down and Up pick one, and between the list's ends lies what was typed. Enter opens what was typed unless one
+was picked, since sites choose their titles and addresses. The address stands before the title, so that a title cannot pass
+for one. The list hangs over the page, so clicks inside its edge go to it and not to the page.
+
+Rejected: completing the address inside the row, as Firefox does for typed and bookmarked ones. Enter then opens something that
+was not typed.
+
+Verify: `browser/src/desktop/suggestions.rs::enter_opens_what_was_typed_unless_a_match_was_picked`.
+Date: 2026-12-22.
