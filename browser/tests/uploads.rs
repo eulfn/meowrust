@@ -110,6 +110,20 @@ const PIECES: &str = "let pieces = '';
     };
 ";
 
+/// Has the page with the button in a frame, and sends the file chosen there itself. `/late` answers while the script is busy,
+/// and the frame stops before the script can read the file again.
+const AROUND: &str = "<!doctype html><body style='margin:0'>
+    <iframe src='/' width=800 height=200 style='border:0;display:block'></iframe><script>
+    let end = '';
+    const send = () => {
+        fetch('/late', { method: 'POST', body: frames[0].chosen }).then(() => end = 'sent', () => end = 'failed');
+        setTimeout(() => {
+            for (const start = performance.now(); performance.now() - start < 1000;);
+            frames[0].stop();
+        }, 250);
+    };
+</script>";
+
 #[test]
 fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     let folder = env::temp_dir().join(format!("meowrust-uploads-{}", process::id()));
@@ -123,6 +137,7 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
         for stream in site.incoming().flatten() {
             let mut reader = BufReader::new(&stream);
             let (mut line, mut length, mut moved) = (String::new(), 0, None);
+            let (mut late, mut page) = (false, PAGE);
             while reader.read_line(&mut line).unwrap_or(0) > 2 {
                 if let Some(bytes) = line.to_lowercase().strip_prefix("content-length:") {
                     length = bytes.trim().parse().unwrap();
@@ -134,10 +149,19 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
                         "/"
                     });
                 }
+                if line.starts_with("POST /late") {
+                    (late, moved) = (true, Some("/"));
+                }
+                if line.starts_with("GET /around") {
+                    page = AROUND;
+                }
                 line.clear();
             }
             let mut sent = vec![0; length];
             let _ = reader.read_exact(&mut sent);
+            if late {
+                thread::sleep(Duration::from_millis(500));
+            }
             let status = match moved {
                 Some(to) => format!("307 Temporary Redirect\r\nLocation: {to}"),
                 None => "200 OK".to_owned(),
@@ -145,7 +169,7 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
             let head = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
             );
-            let body = if length == 0 { PAGE.as_bytes() } else { &sent };
+            let body = if length == 0 { page.as_bytes() } else { &sent };
             let _ = (&stream).write_all(&[head.as_bytes(), body].concat());
         }
     });
@@ -166,7 +190,7 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     };
     let user = Rc::new(User::default());
     let tab = WebViewBuilder::new(&servo, context)
-        .url(page)
+        .url(page.clone())
         .delegate(user.clone())
         .build();
     assert!(spin(10_000, &|| tab.load_status() == LoadStatus::Complete));
@@ -213,5 +237,14 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     assert_eq!(cut("chosen"), of_a_file);
     let of_bytes = of_a_file.replace("text/plain", "text/css");
     assert_eq!(cut("new Blob(['0123456789'.repeat(10000)])"), of_bytes);
+
+    tab.load(page.join("/around").unwrap());
+    let button = "String(!!window.frames[0]?.document.querySelector('input'))";
+    assert!(spin(10_000, &|| ask(button) == "true"));
+    choose(Some(&file));
+    assert_eq!(ask("String(frames[0].chosen?.size)"), "100000");
+    ask("send(); ''");
+    spin(10_000, &|| !ask("end").is_empty());
+    assert_eq!(ask("end"), "failed", "the frame of the file stopped");
     fs::remove_dir_all(&folder).unwrap();
 }
