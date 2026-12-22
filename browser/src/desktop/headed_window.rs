@@ -429,7 +429,9 @@ impl HeadedWindow {
         let mut handled = true;
         ShortcutMatcher::from_event(key_event.event.clone())
             .shortcut(CMD_OR_CONTROL, 'W', || {
-                window.close_webview(active_webview.id());
+                if window.tabs().len() > 1 || state.may_close(window) {
+                    window.close_webview(active_webview.id());
+                }
             })
             .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::F9), || {
                 active_webview.capture_webrender();
@@ -511,7 +513,12 @@ impl HeadedWindow {
             })
             .shortcut(CMD_OR_CONTROL, 'D', bookmark)
             .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'B', bookmark)
-            .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
+            .shortcut(CMD_OR_CONTROL, 'Q', || {
+                if downloads::may_close() {
+                    state.schedule_exit();
+                }
+                window.set_needs_repaint();
+            })
             .otherwise(|| handled = false);
         handled
     }
@@ -822,7 +829,9 @@ impl HeadedWindow {
                     );
                 },
                 WindowEvent::CloseRequested => {
-                    window.schedule_close();
+                    if state.may_close(&window) {
+                        window.schedule_close();
+                    }
                 },
                 WindowEvent::ThemeChanged(theme) => {
                     webview.notify_theme_change(match theme {

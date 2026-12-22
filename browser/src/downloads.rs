@@ -30,6 +30,8 @@ const MOST_ASKING: usize = 10;
 const MOST_SHOWN: usize = 20;
 /// How many files a site may send by itself after as many clicks.
 const MOST_CLICKS: u32 = 3;
+/// How long the row says that a file is still on its way when the user closes the browser. Closing again in that time does it.
+const CLOSING: Duration = Duration::from_secs(10);
 
 struct File {
     id: u64,
@@ -53,6 +55,7 @@ static FILES: Mutex<Vec<File>> = Mutex::new(Vec::new());
 static ANSWERED: Condvar = Condvar::new();
 static NEWS: Mutex<Option<Vec<WebViewId>>> = Mutex::new(None);
 static CLICKS: AtomicU32 = AtomicU32::new(0);
+static CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn files() -> MutexGuard<'static, Vec<File>> {
     FILES.lock().unwrap_or_else(PoisonError::into_inner)
@@ -72,6 +75,22 @@ pub fn clicked() {
     let _ = CLICKS.try_update(Relaxed, Relaxed, |clicks| {
         (clicks < MOST_CLICKS).then_some(clicks + 1)
     });
+}
+
+fn asks_about_closing(files: &[File]) -> bool {
+    let closed = *CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    closed.is_some_and(|at| at.elapsed() < CLOSING)
+        && files.iter().any(|file| matches!(file.state, State::Runs))
+}
+
+/// The user closes the browser. `false` when that would cut off a file and the row did not say so yet.
+pub(crate) fn may_close() -> bool {
+    let files = files();
+    if asks_about_closing(&files) || !files.iter().any(|file| matches!(file.state, State::Runs)) {
+        return true;
+    }
+    *CLOSED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    false
 }
 
 /// `None` when the row has nothing new to show since the last call. With the tabs that asked for a file since then.
@@ -257,6 +276,10 @@ pub(crate) fn show(ui: &mut Ui) -> Option<f32> {
         let area = ScrollArea::horizontal().scroll_bar_visibility(AlwaysHidden);
         area.show(ui, |ui| {
             ui.horizontal(|ui| {
+                if asks_about_closing(&files) {
+                    ui.strong("A file is still on its way. Close again to stop it.");
+                    ui.separator();
+                }
                 for (index, file) in files.iter_mut().enumerate().rev() {
                     ui.strong(truncate_with_ellipsis(&file.name, 40))
                         .on_hover_text(&file.name);
@@ -309,6 +332,25 @@ fn progress(got: u64, of: Option<u64>) -> String {
         Some(of) => format!("{:.1} of {:.1} MB", mb(got), mb(of)),
         None => format!("{:.1} MB", mb(got)),
     }
+}
+
+#[test]
+fn closing_waits_once_for_a_file_on_its_way() {
+    assert!(may_close());
+    files().push(File {
+        id: 0,
+        name: String::new(),
+        site: String::new(),
+        got: 0,
+        of: None,
+        state: State::Runs,
+        stop: Box::new(|| ()),
+    });
+    assert!(!may_close());
+    assert!(may_close());
+    files()[0].state = State::Asks; // nothing of it is on the disk
+    *CLOSED.lock().unwrap() = None;
+    assert!(may_close());
 }
 
 #[test]

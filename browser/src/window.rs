@@ -457,7 +457,11 @@ impl ServoShellWindow {
                     );
                 },
                 UserInterfaceCommand::ActivateTab(index) => self.activate_tab(state, index),
-                UserInterfaceCommand::CloseTab(index) => self.close_tab(index),
+                UserInterfaceCommand::CloseTab(index) => {
+                    if self.tabs().len() > 1 || state.may_close(self) {
+                        self.close_tab(index);
+                    }
+                },
                 UserInterfaceCommand::NewWindow(creation_request) => {
                     let Some(create_platform_window) = create_platform_window else {
                         continue;
