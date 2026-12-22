@@ -391,12 +391,14 @@ pub(crate) fn fetch_cors_bytes(
     page: &url::Url,
     url: &url::Url,
     cap: usize,
+    referrer_policy: meow_net::ReferrerPolicy,
 ) -> Result<Vec<u8>, String> {
     let request = meow_net::PageRequest {
         url: url.as_str(),
         method: "GET",
         headers: &[],
         body: None,
+        referrer_policy,
     };
     let response = meow_net::fetch_cors(page.as_str(), request).map_err(|e| e.to_string())?;
     if !(200..300).contains(&response.status) {
@@ -480,6 +482,7 @@ fn fetch_module(
     page: Option<&url::Url>,
     url: &str,
     body_cap: usize,
+    referrer: meow_net::ReferrerPolicy,
 ) -> Result<(String, usize), String> {
     if url.starts_with("data:")
         && let Ok(target) = url::Url::parse(url)
@@ -501,10 +504,10 @@ fn fetch_module(
         && let Ok(target) = url::Url::parse(url)
         && cross_origin(page, &target)
     {
-        let bytes = fetch_cors_bytes(page, &target, body_cap)?;
+        let bytes = fetch_cors_bytes(page, &target, body_cap, referrer)?;
         return Ok((meow_net::decode(&bytes, None).0, bytes.len()));
     }
-    super::fetch(page, url, None, false)
+    super::fetch(page, url, None, false, referrer)
 }
 
 /// Read a module's file at `path`: the real path [`folder_path`] judged, which is what the loader
@@ -636,6 +639,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
     let page = state.borrow().page.clone();
     let policy = state.borrow().policy.clone();
     let policy = &*policy.borrow();
+    let referrer = policy.referrer();
     let mut seen: HashSet<String> = roots.iter().map(|(name, _)| name.clone()).collect();
     let mut level: Vec<String> = Vec::new();
     for (name, src) in roots {
@@ -674,7 +678,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
                     if Instant::now() >= deadline {
                         break;
                     }
-                    let got = fetch_module(page.as_ref(), url, body_cap);
+                    let got = fetch_module(page.as_ref(), url, body_cap, referrer);
                     if tx.send((url.clone(), got)).is_err() {
                         break;
                     }
@@ -853,12 +857,14 @@ impl Loader for PageLoader {
                 let url = name.to_owned();
                 // Read here, on the page's thread, before the fetch's own thread starts.
                 let body_cap = body_cap();
+                let referrer = self.state.borrow().policy.borrow().referrer();
                 let started = std::thread::Builder::new()
                     .name("meow-module".into())
                     .spawn(move || {
                         let _live = slot;
                         let _site = site_slot;
-                        tx.send(fetch_module(page.as_ref(), &url, body_cap)).ok();
+                        tx.send(fetch_module(page.as_ref(), &url, body_cap, referrer))
+                            .ok();
                     });
                 let got = match started {
                     Err(_) => Err("could not start the module's fetch".to_owned()),
@@ -945,8 +951,18 @@ mod tests {
         let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
         let link = url::Url::from_file_path(inner.join("link.js")).unwrap();
         let ok = url::Url::from_file_path(inner.join("ok.js")).unwrap();
-        let got = fetch_module(Some(&page), link.as_str(), meow_net::MAX_BODY_BYTES);
-        let fine = fetch_module(Some(&page), ok.as_str(), meow_net::MAX_BODY_BYTES);
+        let got = fetch_module(
+            Some(&page),
+            link.as_str(),
+            meow_net::MAX_BODY_BYTES,
+            Default::default(),
+        );
+        let fine = fetch_module(
+            Some(&page),
+            ok.as_str(),
+            meow_net::MAX_BODY_BYTES,
+            Default::default(),
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let why = got.expect_err("the loader read a file outside the page's folder");
         assert!(why.starts_with("outside the page's folder"), "{why}");

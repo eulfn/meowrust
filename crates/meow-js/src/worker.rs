@@ -108,6 +108,8 @@ fn start_fetch(
                 body: body
                     .as_deref()
                     .map(|b| (content_type.as_str(), b.as_bytes())),
+                // The worker's own script is what `doc` names, and it never leaves its origin.
+                referrer_policy: Default::default(),
             };
             let done = match meow_net::fetch_page(&doc, request) {
                 Ok(r) => WorkerFetched {
@@ -238,6 +240,7 @@ fn load(doc_url: &str, url: &str, policy: &meow_net::ScriptPolicy) -> Result<Str
         method: "GET",
         headers: &[],
         body: None,
+        referrer_policy: policy.referrer(),
     };
     let response = meow_net::fetch_worker(doc_url, request, policy).map_err(|e| e.to_string())?;
     if !(200..300).contains(&response.status) {

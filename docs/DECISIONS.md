@@ -6769,3 +6769,23 @@ and `a_file_with_a_damaged_header_or_over_the_limit_is_set_aside`, and
 `crates/meow-js/tests/indexeddb_disk.rs::a_file_that_cannot_be_read_as_the_sites_text_is_kept`. A file
 without read rights and a rename that fails have no test.
 Date: 2026-12-22.
+
+## D574: Every request a page makes follows its `Referrer-Policy`, from the cache too
+
+Why: only the next navigation followed the policy. Images, sheets, fonts, frames, scripts, modules, workers and
+`fetch()` used the default whatever the page said, so a page with `no-referrer` still named itself to every host it
+used. The `OPTIONS` before a cross-origin `fetch()` was worse: it sent the page's whole address, query included, to
+the other origin under any policy. A page from the HTTP cache, in memory or on disk, had lost its policy altogether.
+
+How: `ScriptPolicy`, which already goes from the response to everything that asks for something, also carries the
+`ReferrerPolicy`, so no request needed a new way to learn it. `PageRequest` names it for `fetch()` and its preflight,
+which now go through `referer_for` like every other request. The cache keeps it beside the CSP; the files on disk
+have one field more, so their version is 2 and older ones are not read.
+
+Not covered: `<meta name=referrer>`, `referrerpolicy=` and `rel=noreferrer` are not read; `no-referrer-when-downgrade`
+and `unsafe-url` still count as the default, which says less than they allow. A worker's own `fetch()` names the
+worker's script, to its own origin only. A page from the cache still loses its `Refresh` header.
+
+Verify: `crates/meow-shell/tests/referrer_policy.rs` (every kind of request, four policies, from the network and from
+the cache) and `crates/meow-net/tests/disk_cache.rs::a_page_from_the_next_run_keeps_its_referrer_policy`.
+Date: 2026-12-22.

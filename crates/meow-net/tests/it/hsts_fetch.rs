@@ -82,6 +82,7 @@ fn get<'a>(url: &'a str) -> meow_net::PageRequest<'a> {
         method: "GET",
         headers: &[],
         body: None,
+        referrer_policy: Default::default(),
     }
 }
 

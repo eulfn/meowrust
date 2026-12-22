@@ -133,7 +133,8 @@
   resolved, or its own address),
   `createEvent` and `location` (`cookie` reads and writes the page's own jar, less `HttpOnly` cookies;
   `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
-  move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
+  move or a restored tab; a `Referrer-Policy` header is followed by every request of the page, while
+  `<meta name=referrer>`, `referrerpolicy=` and `rel=noreferrer` are not read); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
   `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and

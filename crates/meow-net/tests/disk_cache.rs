@@ -55,12 +55,18 @@ fn run_once() {
     };
     meow_net::set_cache_dir(std::env::var_os("DISK_CACHE_DIR").map(Into::into));
     let page = meow_net::document_from(None, &url).and_then(|d| d.read());
-    let body = page.expect("the page").bytes;
-    println!("BODY[{}]", String::from_utf8_lossy(&body));
+    let page = page.expect("the page");
+    println!("BODY[{}]", String::from_utf8_lossy(&page.bytes));
+    println!("REFERRER[{:?}]", page.referrer_policy);
 }
 
 /// One run of the browser's network side: the body it got.
 fn run(dir: &Path, url: &str) -> String {
+    run_and_read(dir, url, "BODY[")
+}
+
+/// One run, and what it printed after `field`.
+fn run_and_read(dir: &Path, url: &str, field: &str) -> String {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "run_once", "--nocapture"])
         .env("DISK_CACHE_URL", url)
@@ -69,7 +75,7 @@ fn run(dir: &Path, url: &str) -> String {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let body = text
-        .split_once("BODY[")
+        .split_once(field)
         .and_then(|(_, rest)| rest.split_once(']'));
     body.unwrap_or_else(|| panic!("{text} {}", String::from_utf8_lossy(&out.stderr)))
         .0
@@ -99,6 +105,35 @@ fn a_fresh_page_is_not_asked_for_again_by_the_next_run() {
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(files(&dir).len(), 1);
     assert_eq!(mode(&files(&dir)[0]), 0o600);
+}
+
+#[test]
+fn a_page_from_the_next_run_keeps_its_referrer_policy() {
+    for (at, policy) in [
+        ("a", "NoReferrer"),
+        ("b", "SameOrigin"),
+        ("c", "Origin"),
+        ("d", "OriginWhenCrossOrigin"),
+        ("e", "StrictOriginWhenCrossOrigin"),
+    ] {
+        let dir = TmpDir::new("disk-cache-referrer");
+        let (base, heads) = serve(|head| {
+            let policy = match head.split_whitespace().nth(1) {
+                Some("/a") => "no-referrer",
+                Some("/b") => "same-origin",
+                Some("/c") => "origin",
+                Some("/d") => "origin-when-cross-origin",
+                _ => "strict-origin-when-cross-origin",
+            };
+            let headers = format!("Cache-Control: max-age=600\r\nReferrer-Policy: {policy}\r\n");
+            ok(&headers, "<p>kept")
+        });
+        for _ in 0..2 {
+            let got = run_and_read(&dir, &format!("{base}/{at}"), "REFERRER[");
+            assert_eq!(got, policy);
+        }
+        assert_eq!(heads.lock().unwrap().len(), 1, "{policy}: asked again");
+    }
 }
 
 #[test]

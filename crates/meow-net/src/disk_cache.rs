@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::ReferrerPolicy;
 use crate::cache::{Hit, Key, MAX_ENTRY_BYTES};
 
 /// Most bytes the folder may hold; past it the files longest unused go, down to nine tenths of it.
@@ -24,7 +25,7 @@ const DISK_BYTES: u64 = 256 << 20;
 /// Most files it may hold, whatever their size, so listing it stays short.
 const DISK_FILES: usize = 16_384;
 /// The first line of every file. Another version's files are not read, and age out.
-const MAGIC: &str = "meowrust http cache 1";
+const MAGIC: &str = "meowrust http cache 2";
 /// The strings of one file: a server writes most of them, at up to 64 KiB a header.
 const MAX_HEAD_BYTES: usize = 1 << 20;
 
@@ -177,6 +178,7 @@ fn head(key: &Key, saved: &Saved) -> Option<String> {
         hit.csp.as_deref(),
         hit.last_modified.as_deref(),
         saved.etag.as_deref(),
+        Some(hit.referrer_policy.as_str()),
     ];
     let mut out = format!("{MAGIC}\n");
     for field in fields {
@@ -212,6 +214,7 @@ fn parse(key: &Key, raw: &[u8]) -> Option<Saved> {
     let final_url = field()??;
     let (charset, content_type, content_disposition) = (field()?, field()?, field()?);
     let (csp, last_modified, etag) = (field()?, field()?, field()?);
+    let referrer_policy = ReferrerPolicy::parse(field()?.as_deref());
     // A length that does not match is a file cut short or put there by something else.
     (rest.len() == length).then(|| Saved {
         hit: Hit {
@@ -221,6 +224,7 @@ fn parse(key: &Key, raw: &[u8]) -> Option<Saved> {
             content_type,
             content_disposition,
             csp,
+            referrer_policy,
             last_modified,
         },
         etag,

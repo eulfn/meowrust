@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use crate::{MAX_BODY_BYTES, NetError, ScriptPolicy};
+use crate::{MAX_BODY_BYTES, NetError, ReferrerPolicy, ScriptPolicy};
 
 /// Most sub-resource requests one document runs at the same time (F4). The rest wait for a slot, so a
 /// page with hundreds of `<img>` tags holds at most this many bodies of up to `MAX_BODY_BYTES` at once.
@@ -175,6 +175,10 @@ impl NetProvider for MeowNetProvider {
         let style_policy = self.policy.clone().filter(|_| sheet);
         let font_policy = self.policy.clone().filter(|_| font);
         let frame_policy = self.policy.clone().filter(|_| frame);
+        let referrer = self
+            .policy
+            .as_ref()
+            .map_or_else(ReferrerPolicy::default, ScriptPolicy::referrer);
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -198,6 +202,7 @@ impl NetProvider for MeowNetProvider {
                     style: style_policy.as_ref(),
                     font: font_policy.as_ref(),
                     frame: frame_policy.as_ref(),
+                    referrer,
                 };
                 // The URL the page named is what gets fetched, so a path proxy keeps its request. A
                 // stylesheet's root-path absolute URL — `url(/https://static.files.bbci.co.uk/…/x.woff2)`
@@ -615,6 +620,8 @@ struct Hops<'a> {
     style: Option<&'a ScriptPolicy>,
     font: Option<&'a ScriptPolicy>,
     frame: Option<&'a ScriptPolicy>,
+    /// The page's `Referrer-Policy`, for a request of any kind.
+    referrer: ReferrerPolicy,
 }
 
 /// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image request
@@ -671,6 +678,7 @@ fn fetch_one(
                 // carry it to a URL the page could not have named.
                 route = crate::Route::for_frame(doc, policy);
             }
+            route.referrer_policy = hops.referrer;
             let accept = request_accept(request, url.as_str());
             crate::get_final(
                 crate::agent(),
