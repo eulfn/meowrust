@@ -7416,3 +7416,21 @@ Limits, the painter's too: in text from right to left or from top to bottom the 
 
 Verify: `browser/tests/controls.rs`.
 Date: 2026-12-23.
+
+## D605: Find in page
+
+Ctrl+F opens a row under the tabs. The match is selected in the page and brought into view, also in boxes that scroll by
+themselves. Enter goes on, Shift+Enter back, round at the ends; Escape closes the row and leaves the match selected.
+
+- Upper and lower case are the same, and so are one space and many. "Hello **world**" is found across the bold part, but not from one
+  paragraph or line into the next. What is hidden is not found.
+- It starts at what is selected, else at the top of the window. At most 10 000 matches are counted.
+- A page that takes Ctrl+F for itself keeps it, as in other browsers: chats and editors have a search of their own.
+- The search is a script run in the page (`src/find.js`), which selects as a person would. So a page that wants to can see what is
+  looked for. Its answer is read as two numbers and nothing else, for it stands in the browser's own row.
+
+Not covered: frames, text in form fields, parts that a site builds with shadow roots. Only the match in front is marked, not all of
+them.
+
+Verify: `browser/tests/find.rs`; with real keys `~/orch/lab/window/find.sh`.
+Date: 2026-12-23.

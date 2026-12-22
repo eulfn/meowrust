@@ -304,6 +304,19 @@ impl HeadedWindow {
             .request_user_attention(Some(UserAttentionType::Informational));
     }
 
+    /// For an answer that comes when nothing else changes in the window.
+    pub(crate) fn repaint_later(&self) -> impl FnOnce() + 'static {
+        let (proxy, window) = (self.event_loop_proxy.clone(), self.id());
+        move || {
+            let _ = proxy.send_event(AppEvent::RequestRepaint(window));
+        }
+    }
+
+    fn find_in_page(&self) {
+        self.gui.borrow_mut().find();
+        self.winit_window.request_redraw();
+    }
+
     fn handle_keyboard_input(&self, window: &Rc<ServoShellWindow>, winit_event: KeyEvent) {
         let keyboard_event = keyboard_event_from_winit(&winit_event, self.modifiers_state.get());
         let Some(webview) = window.active_webview() else {
@@ -418,6 +431,8 @@ impl HeadedWindow {
             self.gui.borrow_mut().focus_location();
             window.set_needs_update();
         };
+        // A page with the keyboard is asked first: chats and editors have a search of their own.
+        let page_has_keyboard = self.gui.borrow().webview_widget_focused();
         let own_page = |address| {
             let url = Url::parse(address).expect("one of ours");
             window.create_and_activate_toplevel_webview(
@@ -505,6 +520,9 @@ impl HeadedWindow {
             .shortcut(CMD_OR_CONTROL, 'T', || {
                 window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
                 focus_location();
+            })
+            .optional_shortcut(!page_has_keyboard, CMD_OR_CONTROL, 'F', || {
+                self.find_in_page()
             })
             // Ctrl+B is left to the page: it makes text bold in chats and documents.
             .shortcut(CMD_OR_CONTROL, 'H', || own_page(HISTORY_URL))
@@ -1217,6 +1235,7 @@ impl PlatformWindow for HeadedWindow {
                 webview.set_page_zoom(1.0);
             })
             .shortcut(CMD_OR_CONTROL, 'R', || webview.reload())
+            .shortcut(CMD_OR_CONTROL, 'F', || self.find_in_page())
             .shortcut(Modifiers::empty(), Key::Named(NamedKey::Escape), || {
                 stop(webview)
             })
