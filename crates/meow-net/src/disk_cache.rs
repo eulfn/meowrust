@@ -8,6 +8,7 @@
 //! file that cannot be read or written is a request to the server, never an error.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -93,8 +94,8 @@ fn list(dir: &PathBuf) {
         }
         for (name, size, used) in found {
             // A file this run already wrote is listed as it is now.
-            if !disk.files.contains_key(&name) {
-                disk.files.insert(name, (size, used));
+            if let Entry::Vacant(place) = disk.files.entry(name) {
+                place.insert((size, used));
                 disk.total += size;
             }
         }
