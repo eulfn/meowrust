@@ -6831,3 +6831,27 @@ come through here.
 
 Verify: `crates/meow-shell/tests/file_fields.rs::a_form_whose_files_cannot_all_be_sent_is_refused`.
 Date: 2026-12-22.
+
+## D577: Servo becomes the engine; the shell starts from servoshell
+
+Why: the goal is a browser the owner can use every day. Of 52 sites 25 look right on our engine and 38 on Servo 0.9.0 under
+an honest name (F020). What we lack is mostly the DOM itself: 281 names Brave has on every element, Shadow DOM, frames,
+video. Writing those takes far longer than building a shell, and Servo is the one other whole engine in Rust.
+
+How: a second workspace, `browser/`, with its own lock file and target folder, since both engines use stylo and one
+workspace would make them share its features. It starts from servoshell's desktop code (MPL-2.0; each copied file keeps
+its header, and `VENDORED.md` names the version and our changes), then gets what we have: the address rules, history,
+bookmarks, session, settings. Today's browser stays as it is and stays the one to use until the new one is better at
+everything on the site list; then the old engine's crates go, in one change that can be reverted.
+
+The name sent is ours and Servo's, never Firefox's, which is Servo's default.
+
+Rejected: finishing our own engine; Servo's script engine or page code inside Blitz (each is tied to the other); a shell
+from nothing (servoshell has the dialogs, menus and pickers); WebKitGTK (C++, kept as the way out).
+
+Ceiling: ours to write or live with: downloads, cookies lost on a kill, `MediaSource` for YouTube, Discord. A page takes two
+to three times the memory. The limits we put on hostile pages (attributes, depth, time) do not carry over: Servo has its
+own or none, and each is to be tried again there. Servo's version is pinned and raised by hand.
+
+Verify: `docs/findings/020-engine-check.md`; the site list is run again on `browser/` at each step.
+Date: 2026-12-22.
