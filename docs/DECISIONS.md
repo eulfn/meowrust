@@ -6855,3 +6855,19 @@ own or none, and each is to be tried again there. Servo's version is pinned and 
 
 Verify: `docs/findings/020-engine-check.md`; the site list is run again on `browser/` at each step.
 Date: 2026-12-22.
+
+## D578: A file that breaks off is an error in the browser on Servo
+
+Why: Servo takes what arrived before the connection broke for the whole file. Half a script ran and its `onload`
+fired, `fetch()` handed over the half, and the half came back from the cache for as long as the server allows.
+
+How: `servo-net` is carried in `browser/vendor`, as it is on crates.io plus this change. The body ends with an error,
+marked as one that failed to decompress: `fetch()` in `servo-script` passes on no other kind, and carrying that
+crate too would mean 868 files for one line. The response is marked as aborted, which keeps it out of the cache.
+On HTTP/1 a body without a length still ends when the server hangs up; HTTP/2 marks the end itself.
+
+Not covered: a page that breaks off shows what arrived, as other browsers do, but says nothing about it. HTTP/2 has
+no test of its own. The error a developer sees names decompression, not the connection.
+
+Verify: `browser/tests/headless.rs::a_script_that_breaks_off_does_not_run_and_is_not_kept`.
+Date: 2026-12-22.
