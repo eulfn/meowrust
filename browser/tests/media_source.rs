@@ -1,6 +1,7 @@
 //! Video that the page hands over itself (`MediaSource`), as YouTube does: the picture and the sound in two buffers.
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -65,8 +66,30 @@ const goes_back = async (to) => {
     await pause(700);
     near('stays there', video.currentTime, to);
 };
+// What a page may count on at `loadedmetadata`, also when many videos load at once: the length, and that it can jump.
+// They are taken away in the middle of the jump, which froze the page now and then.
+const known = async () => {
+    const all = Array.from({ length: 16 }, () => document.createElement('video'));
+    const got = await Promise.all(all.map(one => new Promise(done => {
+        one.muted = true;
+        one.onloadedmetadata = () => { const length = one.duration; one.currentTime = 2; done(`length ${length > 5} jumps ${one.seeking}`); };
+        one.onerror = () => done('error');
+        one.src = FILE;
+    })));
+    for (const one of all) { one.removeAttribute('src'); one.load(); }
+    is('at loadedmetadata', [...new Set(got)].join(), 'length true jumps true');
+};
+// In Ogg a jump lands where a page of the file begins, two seconds long here, and is over all the same.
+const arrives = async () => {
+    log.length = 0;
+    video.src = FILE.replace('video.webm', 'sound.ogg');
+    await until('sound can be sought', () => video.seekable.length && video.readyState > 2);
+    video.currentTime = 1;
+    await until('the jump is over', () => log.includes('seeked') && !video.seeking);
+};
 // One that the browser fetches itself.
 const plain = async () => {
+    for (let round = 0; round < 10; round++) await known();
     log.length = 0;
     video.src = FILE;
     await until('can be sought', () => video.seekable.length && video.readyState > 2);
@@ -170,7 +193,7 @@ const play = async (webm) => {
     is('gone', source.sourceBuffers.length, 0);
 };
 let result = '';
-(async () => { await play(true); await play(false); await plain(); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
+(async () => { await play(true); await play(false); await arrives(); await plain(); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
 ";
 
 #[test]
@@ -236,7 +259,11 @@ fn a_page_hands_over_picture_and_sound_in_two_buffers() {
         }
     }
     let _ = fs::remove_file(&page);
-    assert_eq!(result, "fine", "{}", ask("times.join('; ')"));
+    if result != "fine" {
+        // Not a panic: with a frozen page the engine would never let go, and the test never end.
+        let _ = writeln!(std::io::stderr(), "{result}; {}", ask("times.join('; ')"));
+        process::abort();
+    }
 }
 
 fn base64(data: &[u8]) -> String {

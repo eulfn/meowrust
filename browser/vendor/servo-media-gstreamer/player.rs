@@ -164,6 +164,11 @@ struct PlayerInner {
     enough_data: Arc<AtomicBool>,
     /// To allow teardown to free seek_data that is waiting for the script thread.
     seek_lock: Option<SeekLock>,
+    /// meowrust: stopped for good. No new jump is waited for then, and the end of one does not get through.
+    #[conditional_malloc_size_of]
+    is_over: Arc<AtomicBool>,
+    /// meowrust: where the page's last jump goes, until it is there.
+    wanted: Option<f64>,
     /// meowrust: what the page hands over, for `StreamType::MediaSource`.
     #[ignore_malloc_size_of = "External Type"]
     media_source: MediaSource,
@@ -243,6 +248,7 @@ impl PlayerInner {
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
+        self.is_over.store(true, Ordering::SeqCst);
         self.player.stop();
         self.paused.set(true);
         self.can_resume.set(false);
@@ -302,6 +308,7 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
+        self.wanted = Some(time);
         self.player.seek(position);
         Ok(())
     }
@@ -729,6 +736,8 @@ impl GStreamerPlayer {
             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
+            is_over: Arc::new(AtomicBool::new(false)),
+            wanted: None,
             media_source: self.media_source.clone(),
         })));
 
@@ -783,19 +792,31 @@ impl GStreamerPlayer {
             }
         });
 
+        let weak_inner = Arc::downgrade(inner);
         let observer = self.observer.clone();
         // Handle `seek-done` signal.
         signal_adapter.connect_seek_done(move |_, position| {
-            let _ = notify!(observer, PlayerEvent::SeekDone(position.seconds_f64()));
+            // meowrust: the page knows its jump by the time it asked for. In Ogg it lands where a page of the file begins.
+            let wanted = weak_inner.upgrade().and_then(|inner| inner.lock().unwrap().wanted.take());
+            let _ = notify!(observer, PlayerEvent::SeekDone(wanted.unwrap_or(position.seconds_f64())));
         });
 
         // Handle `media-info-updated` signal.
         let weak_inner = Arc::downgrade(inner);
         let observer = self.observer.clone();
-        signal_adapter.connect_media_info_updated(move |_, info| {
-            let Ok(metadata) = metadata_from_media_info(info) else {
+        signal_adapter.connect_media_info_updated(move |adapter, info| {
+            let Ok(mut metadata) = metadata_from_media_info(info) else {
                 return;
             };
+            // meowrust: `GstPlay` tells this first and asks for the length after it. Without one a page sees `Infinity` at
+            // `loadedmetadata`, and cannot jump.
+            if metadata.duration.is_none() {
+                metadata.duration = adapter
+                    .play()
+                    .pipeline()
+                    .query_duration::<gstreamer::ClockTime>()
+                    .map(|length| time::Duration::from_nanos(length.nseconds()));
+            }
 
             let Some(inner_clone) = weak_inner.upgrade() else {
                 return;
@@ -978,6 +999,19 @@ impl GStreamerPlayer {
                         let enough_data_ = inner.enough_data.clone();
                         let enough_data__ = inner.enough_data.clone();
                         let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
+                        let is_over = inner.is_over.clone();
+                        let is_over_ = inner.is_over.clone();
+                        // A demuxer that looks for its index jumps on its own thread. The end of that jump opened the queues
+                        // again that the player was closing on another, and the player waited for them for ever.
+                        servosrc.static_pad("src").unwrap().add_probe(
+                            gstreamer::PadProbeType::EVENT_FLUSH,
+                            move |_, info| match info.event().map(|event| event.type_()) {
+                                Some(gstreamer::EventType::FlushStop) if is_over_.load(Ordering::SeqCst) => {
+                                    gstreamer::PadProbeReturn::Drop
+                                },
+                                _ => gstreamer::PadProbeReturn::Ok,
+                            },
+                        );
                         inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
                         servosrc.set_callbacks(
                             gstreamer_app::AppSrcCallbacks::builder()
@@ -999,6 +1033,9 @@ impl GStreamerPlayer {
                                     let _ = notify!(observer__, PlayerEvent::EnoughData);
                                 })
                                 .seek_data(move |_, offset| {
+                                    if is_over.load(Ordering::SeqCst) {
+                                        return false;
+                                    }
                                     let Some(servosrc_) = weak_servosrc.upgrade() else {
                                         return false;
                                     };
