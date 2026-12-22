@@ -7295,3 +7295,19 @@ stored in pieces (`moof`): that is an error, and ends the video.
 
 Verify: `browser/tests/media_source.rs`. By hand: `lab/window/site/gone.html` (rounds) and `meta.html` in the orchestrator's folder.
 Date: 2026-12-22.
+
+## D599: An MP4 in pieces is kept on the disk while it plays
+
+GStreamer cannot jump in an MP4 stored in pieces (`moof`) that is pushed to it: a jump was an error and ended the video. It can when
+it keeps the file (its download mode, used before for `preload="auto"` only). When the first bytes of a file say that it is such
+an MP4 (`mvex`), a player in that mode takes the place of the first one, before that got any data, and the same download goes on.
+
+The kept file loses its name as soon as it is open, in this mode in general. It lay in `~/.cache` under its own name before, and
+stayed there after a crash.
+
+The cost: such a video is written to the disk as it arrives. Other videos are not touched, and neither is MediaSource.
+
+Not covered: a `moov` that is not in the first bytes that arrive. Such a file plays, and a jump ends it as before.
+
+Verify: `browser/tests/media_source.rs` jumps in `video.mp4` and looks for files left in the cache folder.
+Date: 2026-12-23.

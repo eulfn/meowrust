@@ -285,6 +285,8 @@ pub(crate) struct HTMLMediaElement {
     media_source: MutNullableDom<MediaSource>,
     /// meowrust: the player waits for more of it.
     media_source_is_dry: Cell<bool>,
+    /// meowrust: an MP4 in pieces, see `use_player_for_pieces`.
+    is_in_pieces: Cell<bool>,
     /// Used to track the
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     /// when
@@ -462,6 +464,7 @@ impl HTMLMediaElement {
             did_perform_automatic_track_selection: Default::default(),
             media_source: Default::default(),
             media_source_is_dry: Cell::new(false),
+            is_in_pieces: Cell::new(false),
             position_when_time_marches_on_ran: Default::default(),
             newly_introduced_cues: Default::default(),
             shadow_tree: Default::default(),
@@ -1925,6 +1928,7 @@ impl HTMLMediaElement {
         // Step 2. Abort any already-running instance of the resource selection algorithm for this
         // element.
         self.generation_id.set(self.generation_id.get() + 1);
+        self.is_in_pieces.set(false);
 
         self.load_state.set(LoadState::NotLoaded);
         *self.source_children_pointer.borrow_mut() = None;
@@ -2356,6 +2360,18 @@ impl HTMLMediaElement {
             .map(|player| player.lock().unwrap().get_id())
     }
 
+    /// meowrust: an MP4 that is stored in pieces (`moof`) has no index in front. The player cannot jump in one that is pushed to
+    /// it, and a jump ended the video with an error. One that keeps the file can, so such a player takes the place of the first.
+    fn use_player_for_pieces(&self, cx: &mut JSContext) -> Result<(), ()> {
+        self.is_in_pieces.set(true);
+        self.reset_media_player(cx.no_gc());
+        let resource = match &*self.resource_url.borrow() {
+            Some(url) => Resource::Url(url.clone()),
+            None => Resource::Object,
+        };
+        self.create_media_player(&resource)
+    }
+
     fn create_media_player(&self, resource: &Resource) -> Result<(), ()> {
         let stream_type = match *resource {
             Resource::Object => {
@@ -2439,7 +2455,9 @@ impl HTMLMediaElement {
                 self.media_type_id(),
                 HTMLMediaElementTypeId::HTMLVideoElement
             );
-            let should_enable_download_buffering = if is_video {
+            let should_enable_download_buffering = if self.is_in_pieces.get() {
+                true
+            } else if is_video {
                 self.Preload() == "auto"
             } else {
                 self.Loop()
@@ -4200,6 +4218,36 @@ struct HTMLMediaElementFetchListener {
     content_length_to_discard: u64,
 }
 
+impl HTMLMediaElementFetchListener {
+    fn prepare_player(&self, element: &HTMLMediaElement, is_seekable: bool) {
+        // Explicit media player initialization with live/seekable source.
+        if let Err(e) = element
+            .player
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .set_seekable(is_seekable)
+        {
+            warn!("Could not set player seekable {:?}", e);
+        }
+
+        if let Some(expected_content_length) = self.expected_content_length &&
+            let Err(e) = element
+                .player
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .set_input_size(expected_content_length)
+        {
+            warn!("Could not set player input size {:?}", e);
+        }
+    }
+}
+
 impl FetchResponseListener for HTMLMediaElementFetchListener {
     fn process_request_body(&mut self, _: &GlobalScope, _: RequestId) {}
 
@@ -4266,41 +4314,35 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
             }
         }
 
-        // Explicit media player initialization with live/seekable source.
-        if let Err(e) = element
-            .player
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .set_seekable(is_seekable)
-        {
-            warn!("Could not set player seekable {:?}", e);
-        }
-
-        if let Some(expected_content_length) = self.expected_content_length &&
-            let Err(e) = element
-                .player
-                .borrow()
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .set_input_size(expected_content_length)
-        {
-            warn!("Could not set player input size {:?}", e);
-        }
+        self.prepare_player(&element, is_seekable);
     }
 
     fn process_response_chunk(
         &mut self,
-        _: &mut JSContext,
+        cx: &mut JSContext,
         _: &GlobalScope,
         _: RequestId,
         chunk: Bytes,
     ) {
         let element = self.element.root();
+
+        // shortcut: only the first bytes that arrive are looked at, keep them until `moov` is whole if a file ever slips through.
+        if self.fetched_content_length == 0 &&
+            !element.is_in_pieces.get() &&
+            chunk.get(4..8) == Some(b"ftyp") &&
+            chunk.windows(4).any(|name| name == b"mvex")
+        {
+            if element.use_player_for_pieces(cx).is_err() {
+                return element.media_data_processing_failure_steps(cx);
+            }
+            // The first player got nothing yet: the download goes on, for the new one.
+            let mut is_seekable = false;
+            if let Some(context) = &*element.current_fetch_context.borrow() {
+                context.data_source().borrow_mut().reset();
+                is_seekable = context.is_seekable();
+            }
+            self.prepare_player(&element, is_seekable);
+        }
 
         self.fetched_content_length += chunk.len() as u64;
 
