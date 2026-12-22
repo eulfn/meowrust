@@ -2873,7 +2873,6 @@ failed before and passes; the rest of meow-shell passes but for the loopback and
 the same on staging here.
 Date: 2026-12-18.
 
-
 ## D355: a file input sends the empty file a browser sends, and a file entry is a real part
 
 Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
@@ -6539,3 +6538,32 @@ after; `a_lone_open_at_a_higher_version_hears_no_blocked`,
 (blocked request stays pending, the next timer tick still runs, the version is still 1) pass, with
 the six existing tests (10 tests in the file), `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
+
+## D561: The page cache outlives the run
+
+Why: D40 kept the HTTP cache in memory alone, so every launch downloaded again what the servers had said was
+reusable. Ten real sites, each opened twice by a new process: the second visits
+downloaded 26.0 MB in 562 requests before this and 6.2 MB in 186 after (bytes counted after decompression).
+
+How: `crates/meow-net/src/disk_cache.rs` is a second level under `cache.rs`. What the memory cache stores,
+confirms or drops is written, rewritten or deleted as one file, and a lookup that misses in memory reads the
+file and puts it back as old as it is, so freshness, the per-site and per-cookie-jar key, `no-store` and the
+policy a stored page runs under are decided where they were. The shell gives it `$XDG_CACHE_HOME/meowrust/http`
+(or `~/.cache/...`), for the session's owner alone, as it does the cookie file.
+
+`Vary` no longer keeps most of the web out of the cache. It names the request headers an answer depends on, and
+all but three are the same on every request here or never sent (`User-Agent`, `Origin`, `Authorization`), so such
+a response is one copy. One that varies on `Cookie` is kept only with an `ETag` and asked about every time; one
+on `Accept`, `Referer` or `*` is still not kept.
+
+Private: files are 0600 in a 0700 folder, named by hashes, so a listing names no site; the address is inside.
+`no-store` never reaches the disk. Rejected: SQLite or one packed file (a crash or a full disk can take every
+entry with it), and a writer thread (a write queued behind an invalidation would bring the old copy back).
+
+Ceiling: 256 MiB and 16,384 files, the longest unused deleted down to nine tenths; one file at most 16 MiB of
+body and 1 MiB of strings. A file cut short, damaged, from another version or under another address's name is
+deleted and the server asked. Two browsers at once each count the folder for themselves; only the owner writes.
+
+Verify: `crates/meow-net/tests/disk_cache.rs`, each "run" a process of its own: a fresh page is not asked for
+again, a stale one is confirmed with a `304`, `no-store` leaves no file, and a damaged or misplaced file is a miss.
+Date: 2026-12-22.

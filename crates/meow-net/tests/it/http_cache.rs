@@ -348,6 +348,38 @@ fn vary_other_than_accept_encoding_is_not_stored() {
     assert_eq!(requests(&heads), 2);
 }
 
+/// What a server says depends on the cookies is kept, and asked about each time with its `ETag`; what it
+/// says depends on headers every request here sends alike is simply kept.
+#[test]
+fn vary_on_cookies_asks_each_time_and_on_a_constant_header_does_not() {
+    let (base, heads) = serve(|head, _| {
+        if head.to_lowercase().contains("if-none-match: \"v1\"") {
+            not_modified("")
+        } else {
+            ok(
+                "Cache-Control: max-age=60\r\nETag: \"v1\"\r\nVary: Cookie\r\n",
+                "yours",
+            )
+        }
+    });
+    let url = format!("{base}/yours");
+    assert_eq!(fetch(&url), "yours");
+    assert_eq!(fetch(&url), "yours");
+    assert_eq!(requests(&heads), 2);
+    assert_eq!(sent(&heads, "if-none-match").as_deref(), Some("\"v1\""));
+
+    let (base, heads) = serve(|_, _| {
+        ok(
+            "Cache-Control: max-age=60\r\nVary: Origin, User-Agent\r\n",
+            "same",
+        )
+    });
+    let url = format!("{base}/same");
+    fetch(&url);
+    fetch(&url);
+    assert_eq!(requests(&heads), 1);
+}
+
 #[test]
 fn a_cookieless_request_and_a_first_party_one_do_not_share_an_entry() {
     let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "shared?"));

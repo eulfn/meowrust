@@ -232,7 +232,9 @@ They come from your own files; nothing you type is sent anywhere until you press
   are shown by Ctrl+H), Ctrl+D bookmarks the page, and the tabs you have open are saved so a launch with no
   address reopens them. All of it lives in `~/.local/share/meowrust` (`history.tsv`, `bookmarks.tsv`,
   `session`) and is plain text.
-- **The page cache** is in memory and lasts for the run, per site.
+- **The page cache** keeps pages and their files, per site, for as long as each server allows, in
+  `~/.cache/meowrust/http` (at most 256 MB, the longest unused go first), so a page you come back to loads
+  without downloading it all again. Delete the folder at any time to clear it.
 - **The colour scheme**: the desktop's dark/light setting is read at startup and pages that ask for
   `prefers-color-scheme` get it. Ctrl+Shift+D flips it.
 - **Very deep markup** — more than 8 192 nested elements — is refused before it is rendered, with a page
@@ -275,7 +277,6 @@ Real gaps, roughly in the order you will meet them:
   tab when you click, mouse movement reaches the page at most about 60 times a second, and
   `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
   public page cannot reach your own machine or local network.
-- **The page cache lasts for the run**, so the next start downloads every page again.
 - **Forms**: a file input opens your desktop's file chooser; without one, type the file's path in the address row.
 - **No printing**, no download manager or progress display.
 

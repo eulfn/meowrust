@@ -1,5 +1,5 @@
-//! The in-memory HTTP cache for one browser run (D40): GET responses, keyed by top-level site and URL (D109), bounded at
-//! [`CACHE_BYTES`] with least-recently-used eviction. Nothing is written to disk.
+//! The HTTP cache: GET responses, keyed by top-level site and URL (D109), bounded in memory at [`CACHE_BYTES`] with
+//! least-recently-used eviction, and kept across runs by [`disk_cache`] when the shell gives it a folder.
 //!
 //! What is stored and for how long follows RFC 9111 for a private cache, minus what an alpha does not
 //! need: `Cache-Control: max-age` (else `Expires` minus `Date`) gives the freshness lifetime; `no-store`
@@ -7,12 +7,14 @@
 //! `Last-Modified` is revalidated with `If-None-Match` / `If-Modified-Since`, and a `304` serves the
 //! stored body again. A response with neither a lifetime nor a validator is not stored.
 // shortcut: no heuristic freshness from `Last-Modified` (such an entry is revalidated every time), no
-// `stale-while-revalidate`/`stale-if-error`, `s-maxage` and `Pragma` are ignored, and `Vary` other than
-// `Accept-Encoding` means "do not store" instead of a per-variant entry. Add them when a page needs them.
+// `stale-while-revalidate`/`stale-if-error`, `s-maxage` and `Pragma` are ignored, and a `Vary` on a header that
+// changes between our requests means "do not store" instead of a per-variant entry. Add them when a page needs them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::disk_cache::{self, Saved};
 
 /// Total accounted bytes (bodies, and every stored string: the URLs, the site, the headers the cache
 /// copies); past it the least recently used entries go.
@@ -219,6 +221,35 @@ impl Cache {
         Some(hit)
     }
 
+    /// Take back a response an earlier run (or this one, before it was evicted) saved, as old as it is.
+    fn restore(&mut self, key: &Key, saved: Saved, now: Instant) {
+        // A clock set back since makes the age unknown: ask the server.
+        let age = SystemTime::now().duration_since(saved.stored);
+        let left = age.map_or(Duration::ZERO, |age| saved.lifetime.saturating_sub(age));
+        self.remove(key);
+        self.tick += 1;
+        let entry = Entry {
+            hit: saved.hit,
+            etag: saved.etag,
+            stored_at: now,
+            lifetime: left,
+            last_used: self.tick,
+        };
+        self.total += entry.size(key);
+        self.map.insert(key.clone(), entry);
+        self.evict();
+    }
+
+    /// `key`'s entry as it is saved: just stored or just confirmed by the server.
+    fn saved(&self, key: &Key) -> Option<Saved> {
+        self.map.get(key).map(|entry| Saved {
+            hit: entry.hit.clone(),
+            etag: entry.etag.clone(),
+            stored: SystemTime::now(),
+            lifetime: entry.lifetime,
+        })
+    }
+
     fn evict(&mut self) {
         // shortcut: a linear scan for the oldest entry; both bounds keep it short — the cache holds at
         // most MAX_ENTRIES (4 096) entries under CACHE_BYTES, so a scan is a few thousand comparisons, and
@@ -257,24 +288,46 @@ fn with<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
 }
 
 pub(crate) fn lookup(key: &Key) -> Lookup {
-    with(|c| c.lookup(key, Instant::now()))
+    let found = with(|c| c.lookup(key, Instant::now()));
+    if matches!(found, Lookup::Miss)
+        && let Some(saved) = disk_cache::load(key)
+    {
+        return with(|c| {
+            c.restore(key, saved, Instant::now());
+            c.lookup(key, Instant::now())
+        });
+    }
+    found
+}
+
+/// Bring the saved copy of `key` in line with the one in memory. Off the cache's lock: it writes a file.
+fn save(key: &Key) {
+    match with(|c| c.saved(key)) {
+        Some(saved) => disk_cache::save(key, &saved),
+        None => disk_cache::remove(key),
+    }
 }
 
 pub(crate) fn store(key: Key, hit: Hit, meta: &Meta) {
-    with(|c| c.store(key, hit, meta, Instant::now()));
+    with(|c| c.store(key.clone(), hit, meta, Instant::now()));
+    save(&key);
 }
 
 pub(crate) fn revalidated(key: &Key, meta: &Meta) -> Option<Hit> {
-    with(|c| c.revalidated(key, meta, Instant::now()))
+    let hit = with(|c| c.revalidated(key, meta, Instant::now()));
+    save(key);
+    hit
 }
 
 pub(crate) fn remove(key: &Key) {
     with(|c| c.remove(key));
+    disk_cache::remove(key);
 }
 
 /// Drop every copy of `url`: each top-level site's, first-party and cookie-less.
 pub(crate) fn invalidate(url: &str) {
     with(|c| c.remove_url(url));
+    disk_cache::remove_url(url);
 }
 
 /// Whether a `200` with these headers and this body size would be stored, so the caller only copies
@@ -315,16 +368,23 @@ fn lifetime(meta: &Meta, now: SystemTime) -> Option<Duration> {
     if cc.no_store {
         return None;
     }
-    // Only `Accept-Encoding` varies for us (we always send the same one); any other `Vary` would need a
-    // copy per variant.
-    if let Some(vary) = &meta.vary
-        && vary
-            .split(',')
-            .any(|v| !v.trim().eq_ignore_ascii_case("accept-encoding") && !v.trim().is_empty())
-    {
+    // `Vary` names the request headers the answer depends on. Every request here sends the same
+    // `Accept-Encoding`, `Accept-Language` and `User-Agent`, and none sends an `Origin`, an `Authorization`
+    // or most of what else a server lists, so a copy answers for all of them. Three do change between two
+    // requests for one address, and `*` may name anything.
+    let names = |name: &str| {
+        let vary = meta.vary.as_deref().unwrap_or_default();
+        vary.split(',').any(|v| v.trim().eq_ignore_ascii_case(name))
+    };
+    if names("*") || names("accept") || names("referer") {
         return None;
     }
-    if cc.no_cache {
+    // The cookies may have changed since: the server is asked each time, and its `ETag` says whether these
+    // cookies still get this body. A date cannot tell two bodies apart.
+    if names("cookie") && meta.etag.is_none() {
+        return None;
+    }
+    if cc.no_cache || names("cookie") {
         return Some(Duration::ZERO);
     }
     let age = meta
@@ -477,7 +537,20 @@ mod tests {
         let mut m = cc("max-age=5");
         m.expires = Some("Sun, 06 Nov 2094 08:51:37 GMT".into());
         assert_eq!(secs(&m), Some(5));
-        // Vary: only Accept-Encoding is allowed.
+        // Vary: headers every request sends alike, or not at all, name one copy.
+        let mut m = cc("max-age=60");
+        m.vary = Some("Accept-Encoding, User-Agent,Origin, authorization".into());
+        assert_eq!(secs(&m), Some(60));
+        // Those that change between requests do not; cookies are the server's to compare, by ETag alone.
+        for vary in ["Accept", "Referer", "Accept-Encoding, Cookie"] {
+            m.vary = Some(vary.into());
+            m.last_modified = Some("Sun, 06 Nov 1994 08:49:37 GMT".into());
+            assert_eq!(secs(&m), None, "{vary}");
+        }
+        m.etag = Some("\"v1\"".into());
+        assert_eq!(secs(&m), Some(0));
+        m.vary = Some("Accept".into());
+        assert_eq!(secs(&m), None);
         let mut m = cc("max-age=60");
         m.vary = Some("Accept-Encoding".into());
         assert_eq!(secs(&m), Some(60));

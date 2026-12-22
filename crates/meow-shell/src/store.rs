@@ -83,6 +83,18 @@ pub fn use_profile_cookies() {
     meow_net::set_cookie_dir(data_home().map(|home| home.join("meowrust/cookies")));
 }
 
+/// Keep downloaded pages and their files across runs (The page cache outlives the run), in
+/// `$XDG_CACHE_HOME/meowrust/http` or `~/.cache/meowrust/http`: a folder the user, or a disk cleaner,
+/// may delete at any time. Called beside [`use_profile_cookies`], by the session's owner alone.
+pub fn use_profile_cache() {
+    let home = dir_from(
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("HOME"),
+        ".cache",
+    );
+    meow_net::set_cache_dir(home.map(|home| home.join("meowrust/http")));
+}
+
 /// Hand `document.cookie` the network crate's cookie jar (Script cookies use the real jar): the jar a
 /// page's own requests use, so a script reads what its requests carry, less the `HttpOnly` cookies,
 /// and a write is filed as that page's server would file it. Called on the window thread at startup,

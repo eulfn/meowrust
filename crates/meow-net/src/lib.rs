@@ -3,7 +3,9 @@
 
 mod cache;
 mod cookie_persist;
+mod disk_cache;
 pub use cookie_persist::{COOKIE_FILE, save_cookies_now, set_cookie_dir};
+pub use disk_cache::set_cache_dir;
 mod document_cookie;
 pub use document_cookie::{MAX_SCRIPT_COOKIE_BYTES, document_cookie, set_document_cookie};
 mod encoding;
