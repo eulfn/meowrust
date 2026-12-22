@@ -271,6 +271,9 @@ version = "0.8.0"
 [dependencies.serde]
 version = "1.0.228"
 
+[dependencies.serde_json]
+version = "1.0"
+
 [dependencies.servo-base]
 version = "=0.9.0"
 
