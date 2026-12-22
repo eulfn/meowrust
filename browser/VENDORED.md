@@ -1,6 +1,6 @@
 # The browser on Servo
 
-Decided in `docs/DECISIONS.md`, "The new browser is built on Servo". This folder is a Cargo workspace of its own:
+Decided in `docs/DECISIONS.md`, "Servo becomes the engine". This folder is a Cargo workspace of its own:
 `../crates` uses the same style crate (`stylo`) with other features, and one workspace would mix them.
 
 - Engine: the `servo` crate 0.9.0 from crates.io, pinned.
@@ -21,3 +21,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   properties. Those belong to the sound server, which remembers them for the whole program, and upstream never sets a
   value it takes for the default: after one muted video every later one was silent. Check: `sound.py` in the
   orchestrator's lab, since it needs a sound server.
+- `servo-net` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-net 0.9.0 as it is on crates.io"). Changed, each place
+  marked `meowrust:`: a body that breaks off is an error and is not kept. Upstream takes what arrived for the whole file:
+  half a script ran, `onload` fired, `fetch()` gave the half, and it could come back from the cache. A body without a
+  length on HTTP/1 still ends with its connection. A page that breaks off still shows what arrived. Test:
+  `a_script_that_breaks_off_does_not_run_and_is_not_kept`.

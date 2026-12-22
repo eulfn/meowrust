@@ -29,7 +29,7 @@ use futures::{Future, Stream};
 use futures_util::StreamExt;
 use headers::{ContentLength, HeaderMapExt};
 use http_body_util::BodyExt;
-use hyper::Response;
+use hyper::{Response, Version};
 use hyper::body::Body;
 use hyper::header::{CONTENT_ENCODING, HeaderValue, TRANSFER_ENCODING};
 use tokio_util::codec::{BytesCodec, FramedRead};
@@ -127,9 +127,10 @@ impl Decoder {
         body: BoxedBody,
         is_secure_scheme: bool,
         content_length: Option<ContentLength>,
+        ends_with_connection: bool,
     ) -> Decoder {
         Decoder {
-            inner: Inner::PlainText(BodyStream::new(body, is_secure_scheme, content_length)),
+            inner: Inner::PlainText(BodyStream::new(body, is_secure_scheme, content_length, ends_with_connection)),
         }
     }
 
@@ -142,10 +143,11 @@ impl Decoder {
         type_: DecoderType,
         is_secure_scheme: bool,
         content_length: Option<ContentLength>,
+        ends_with_connection: bool,
     ) -> Decoder {
         Decoder {
             inner: Inner::Pending(Pending {
-                body: BodyStream::new(body, is_secure_scheme, content_length).peekable(),
+                body: BodyStream::new(body, is_secure_scheme, content_length, ends_with_connection).peekable(),
                 type_,
             }),
         }
@@ -184,11 +186,15 @@ impl Decoder {
             })
         });
         let content_length = response.headers().typed_get::<ContentLength>();
+        // meowrust: such a body ends when the server hangs up, politely or not. HTTP/2 marks the end itself.
+        let ends_with_connection = response.version() < Version::HTTP_2 &&
+            content_length.is_none() &&
+            !response.headers().contains_key(TRANSFER_ENCODING);
         match decoder {
             Some(type_) => {
-                response.map(|r| Decoder::pending(r, type_, is_secure_scheme, content_length))
+                response.map(|r| Decoder::pending(r, type_, is_secure_scheme, content_length, ends_with_connection))
             },
-            None => response.map(|r| Decoder::plain_text(r, is_secure_scheme, content_length)),
+            None => response.map(|r| Decoder::plain_text(r, is_secure_scheme, content_length, ends_with_connection)),
         }
     }
 }
@@ -290,6 +296,7 @@ struct BodyStream {
     body: BoxedBody,
     is_secure_scheme: bool,
     content_length: Option<ContentLength>,
+    ends_with_connection: bool,
     total_read: u64,
 }
 
@@ -301,15 +308,17 @@ impl BodyStream {
                 .boxed(),
             is_secure_scheme: false,
             content_length: None,
+            ends_with_connection: false,
             total_read: 0,
         }
     }
 
-    fn new(body: BoxedBody, is_secure_scheme: bool, content_length: Option<ContentLength>) -> Self {
+    fn new(body: BoxedBody, is_secure_scheme: bool, content_length: Option<ContentLength>, ends_with_connection: bool) -> Self {
         BodyStream {
             body,
             is_secure_scheme,
             content_length,
+            ends_with_connection,
             total_read: 0,
         }
     }
@@ -334,7 +343,8 @@ impl Stream for BodyStream {
                 //
                 // The error can be safely ignored if we known that all content was received or is explicitly
                 // set in preferences.
-                let all_content_read = self.content_length.is_some_and(|c| c.0 == self.total_read);
+                let all_content_read = self.ends_with_connection ||
+                    self.content_length.is_some_and(|c| c.0 == self.total_read);
                 if self.is_secure_scheme && all_content_read {
                     let source = err.source();
                     let is_unexpected_eof = source

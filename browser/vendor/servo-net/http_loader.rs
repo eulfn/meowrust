@@ -2470,20 +2470,12 @@ async fn http_network_fetch(
                 future::ready(Ok(()))
             })
             .map_err(move |error| {
-                if let std::io::ErrorKind::InvalidData = error.kind() {
-                    debug!("Content decompression error for {:?}", url2);
-                    let _ = done_sender3.send(Data::Error(NetworkError::DecompressionError));
-                    let mut body = response_body2.lock();
-
-                    *body = ResponseBody::Done(vec![]);
-                }
-                debug!("finished response for {:?}", url2);
-                let mut body = response_body2.lock();
-                let completed_body = match *body {
-                    ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-                    _ => vec![],
-                };
-                *body = ResponseBody::Done(completed_body);
+                // meowrust: what arrived before the connection broke is not the file. Upstream reports it as
+                // whole, so half a script ran and stayed in the cache. Always this kind of error: it is the only
+                // one that `fetch()` in servo-script passes on to the page.
+                debug!("response for {:?} broke off: {error}", url2);
+                *response_body2.lock() = ResponseBody::Done(vec![]);
+                let _ = done_sender3.send(Data::Error(NetworkError::DecompressionError));
                 timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
                 let _ = done_sender3.send(Data::Done);
             }),

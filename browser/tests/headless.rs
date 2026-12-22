@@ -1,9 +1,10 @@
-//! The program itself, without a window: it loads a page, says its own name and keeps its files to itself.
+//! The program itself, without a window: it loads a page, says its own name, keeps its files to itself and does not
+//! take half a file for a whole one.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::{fs, thread};
@@ -15,43 +16,60 @@ use meowrust::USER_AGENT;
 const PAGE: &str = r#"<!doctype html><title>hello</title><p>hello
 <script>document.write('<script src="/seen?' + encodeURIComponent(navigator.userAgent) + '"><' + '/script>')</script>"#;
 
-#[test]
-fn a_page_loads_under_the_browsers_own_name_and_the_profile_is_private() {
+type Requests = Arc<Mutex<Vec<String>>>;
+
+/// A server on this machine: `answer` gives the whole response to a path. Every request's head is kept.
+fn serve(answer: fn(&str) -> String) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let requests = Requests::default();
     let seen = requests.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
             let head: Vec<String> = lines.by_ref().take_while(|line| !line.is_empty()).collect();
-            let (kind, body) = if head.first().is_some_and(|line| line.starts_with("GET / ")) {
-                ("text/html", PAGE)
-            } else {
-                ("text/javascript", "")
-            };
+            let path = head.first().and_then(|line| line.split(' ').nth(1));
+            let response = answer(path.unwrap_or_default());
             seen.lock().unwrap().push(head.join("\n"));
-            let _ = write!(
-                &stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = (&stream).write_all(response.as_bytes());
         }
     });
+    (address, requests)
+}
 
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("home-{}", std::process::id()));
+fn response(kind: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Loads `address` in a new profile until it is done, and gives the profile's home and the picture taken.
+fn load(name: &str, address: &str) -> (PathBuf, PathBuf) {
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
     let picture = home.join("page.png");
     let run = Command::new(env!("CARGO_BIN_EXE_meowrust"))
         .args(["--headless", "-x", "-o"])
         .arg(&picture)
-        .arg(format!("http://{address}/"))
+        .arg(address)
         .env("HOME", &home)
         .env("XDG_DATA_HOME", home.join("data"))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{:?}: {said}", run.status);
+    (home, picture)
+}
+
+#[test]
+fn a_page_loads_under_the_browsers_own_name_and_the_profile_is_private() {
+    let (address, requests) = serve(|path| match path {
+        "/" => response("text/html", PAGE),
+        _ => response("text/javascript", ""),
+    });
+    let (home, picture) = load("name", &address);
 
     let requests = requests.lock().unwrap();
     let page = &requests[0];
@@ -76,5 +94,54 @@ fn a_page_loads_under_the_browsers_own_name_and_the_profile_is_private() {
     assert!(fs::metadata(&picture).unwrap().len() > 0);
     let profile = fs::metadata(home.join("data/meowrust/servo")).unwrap();
     assert_eq!(profile.permissions().mode() & 0o777, 0o700);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// `/cut.js` and `/cut.txt` promise more than they send, with a server that hangs up. `/open.js` gives no length, so
+/// there the end of the connection is the end of the file. The browser asks ahead for scripts it finds in the text, so
+/// what matters for the cache is written later: `/mark`, then `/cut.js` once more. `/saw` tells the server what the page
+/// saw.
+const CUT: &str = r#"<!doctype html><title>cut</title>
+<script>
+var ran = 0, said = [], fetched = 'waiting';
+fetch('/cut.txt').then(r => r.text()).then(() => fetched = 'whole', () => fetched = 'broken');
+function script(path) {
+  document.write('<script src="' + path + '" onload="said.push(1)" onerror="said.push(0)"><' + '/script>');
+}
+</script>
+<script src="/cut.js" onload="said.push(1)" onerror="said.push(0)"></script>
+<script src="/open.js" onload="said.push(1)" onerror="said.push(0)"></script>
+<script>script('/mark')</script>
+<script>script('/cut.js')</script>
+<script>script('/saw?' + ran + '-' + said.join('') + '-' + fetched)</script>"#;
+
+#[test]
+fn a_script_that_breaks_off_does_not_run_and_is_not_kept() {
+    let (address, requests) = serve(|path| {
+        match path {
+        "/" => response("text/html", CUT),
+        "/cut.js" | "/cut.txt" => "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: max-age=600\r\n\
+             Content-Length: 5000\r\nConnection: close\r\n\r\nran += 1;\n"
+            .to_owned(),
+        "/open.js" => {
+            "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\nran += 10;\n"
+                .to_owned()
+        },
+        _ => response("text/javascript", ""),
+    }
+    });
+    let (home, _) = load("cut", &address);
+
+    let requests = requests.lock().unwrap();
+    let paths: Vec<&str> = requests
+        .iter()
+        .filter_map(|head| head.split(' ').nth(1))
+        .collect();
+    assert!(paths.contains(&"/saw?10-0110-broken"), "{paths:?}");
+    let mark = paths.iter().position(|path| *path == "/mark").unwrap();
+    assert!(
+        paths[mark..].contains(&"/cut.js"),
+        "the half came from the cache: {paths:?}"
+    );
     fs::remove_dir_all(&home).unwrap();
 }

@@ -924,6 +924,8 @@ async fn wait_for_response(
                     target.process_response_chunk(request, bytes);
                 },
                 Some(Data::Error(network_error)) => {
+                    // meowrust: keeps the broken response out of the cache.
+                    response.aborted.store(true, Ordering::Release);
                     if network_error == NetworkError::DecompressionError {
                         response.termination_reason = Some(TerminationReason::Fatal);
                     }
