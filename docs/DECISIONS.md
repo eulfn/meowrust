@@ -6490,3 +6490,25 @@ and `document.location` still read. `interfaces` (7 tests), `document_cookie`,
 `compat_interfaces`, `compat_globals`, `window_identity`, `prelude_apis`, `wrappers`, `dom`,
 `dom_members`, `history_api` and `js_events` (166 tests) pass, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
+## D554: document.URL and document.documentURI follow the current history entry
+
+Why: `history.pushState`/`replaceState`/`popstate` moved `location` but `document.URL` and
+`document.documentURI` kept returning the loaded address (`n.getHref`), so a page that read its own
+URL after pushing — printing, sharing, relative-URL code — saw the old one. KNOWN_ISSUES listed it.
+
+How: both getters return `hrefNow()`, the same cached entry URL `location.href` reads, so they follow
+a same-document push, replace or traversal and agree with `location.href`. The pushed value is the
+one `entryHref` already checked as same-origin; `document.baseURI`, relative links and the shell's
+origin, cookie, storage and policy decisions still read the loaded address (`n.getHref`/`getBaseHref`).
+
+Ceiling: nothing raised. No request, navigation, policy, cookie or storage decision reads the pushed
+value; a cross-origin push still throws `SecurityError` and leaves `document.URL` alone; relative
+URLs keep the loaded address.
+
+Verify: `crates/meow-js/tests/history_api.rs::a_pushed_entry_moves_document_url_and_document_uri`
+was RED first (`document.URL` and `documentURI` stayed `.../dir/page.html` after `pushState`) and
+GREEN after: they end in `/a/b`, equal `location.href`, return the loaded URL after `back()`,
+`document.baseURI` and a fresh relative `a.href` still resolve against the loaded address; the
+cross-origin test now also checks `document.URL` is unchanged. `history_api`, `document_metadata` and
+`base_url` are clean with `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.

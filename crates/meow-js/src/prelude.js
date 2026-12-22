@@ -1964,13 +1964,14 @@
     // starts to unload.
     get hidden() { return leaving || !pageVisible; },
     get visibilityState() { return leaving || !pageVisible ? "hidden" : "visible"; },
-    // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
-    // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the
-    // same string; `baseURI` is the document's `<base href>` once the shell installed a same-origin
-    // one, and the loaded address otherwise. `compatMode` is the standards mode: Blitz exposes no
-    // quirks mode, so a layout branch takes that path every time.
-    get URL() { return n.getHref(); },
-    get documentURI() { return n.getHref(); },
+    // `document.URL` and `documentURI` are the current history entry's URL, which a
+    // `pushState`/`replaceState` or a traversal moves just as it moves `location.href`. `baseURI`
+    // stays the document's `<base href>` once the shell installed a same-origin one, and the loaded
+    // address otherwise, so relative links keep resolving against the loaded document. `compatMode`
+    // is the standards mode: Blitz exposes no quirks mode, so a layout branch takes that path every
+    // time.
+    get URL() { return hrefNow(); },
+    get documentURI() { return hrefNow(); },
     get baseURI() { return n.getBaseHref(); },
     get compatMode() { return "CSS1Compat"; },
     // This build scrolls the document element, so that is the page's scrolling element.
@@ -4137,11 +4138,11 @@
   g.AbortController = AbortController;
 
   // --- history (KNOWN_ISSUES M6): `pushState`/`replaceState` keep this document's entries in the page and change
-  // what `location` reports, with no navigation and no request; `back`/`forward`/`go` move only within those
-  // entries and fire `popstate` on window. Leaving the document stays the shell's (Alt+Left), so the list starts
-  // at the loaded page. shortcut: only `location` sees a pushed URL; `document.URL`, relative fetches and links
-  // still resolve against the loaded address, and a state is kept as is, not cloned. Upgrade by telling the
-  // shell about a same-document URL change.
+  // what `location` and `document.URL` report, with no navigation and no request; `back`/`forward`/`go` move only
+  // within those entries and fire `popstate` on window. Leaving the document stays the shell's (Alt+Left), so the
+  // list starts at the loaded page. shortcut: relative fetches, links and `document.baseURI` still resolve against
+  // the loaded address, and a state is kept as is, not cloned. Upgrade by telling the shell about a same-document
+  // URL change.
   if (typeof g.DOMException !== "function") {
     g.DOMException = class DOMException extends Error {
       constructor(message, name) {

@@ -23,7 +23,7 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 #[test]
-fn document_metadata_names_the_loaded_address_and_its_mode() {
+fn document_metadata_names_the_loaded_address_its_mode_and_the_pushed_url() {
     let (doc, errs) = run(
         r#"<!doctype html><title>metadata</title><body><p id=out></p><script>
           var out = [];
@@ -41,7 +41,7 @@ fn document_metadata_names_the_loaded_address_and_its_mode() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
-        "http://example.com/dir/page|http://example.com/dir/page|http://example.com/dir/page|CSS1Compat|http://example.com/dir/page|http://example.com/other|http://example.com/dir/page",
-        "the three URL members name the loaded address, compatMode is CSS1Compat, and a pushed history URL moves only location.href"
+        "http://example.com/dir/page|http://example.com/dir/page|http://example.com/dir/page|CSS1Compat|http://example.com/dir/page|http://example.com/other|http://example.com/other",
+        "the three URL members name the loaded address, compatMode is CSS1Compat, and a pushed history URL moves location.href and document.URL while baseURI stays the loaded address"
     );
 }

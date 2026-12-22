@@ -101,9 +101,12 @@ fn a_cross_origin_url_is_a_security_error() {
         catch (e) {{ log.push(e.name, e.code); }}\
         try {{ history.replaceState(null, '', 'https://127.0.0.1:9/x'); log.push('replaced'); }}\
         catch (e) {{ log.push(e.name); }}\
-        log.push(history.length, location.href);"
+        log.push(history.length, location.href, document.URL);"
     ));
-    assert_eq!(text, format!("SecurityError,18,SecurityError,1,{URL}"));
+    assert_eq!(
+        text,
+        format!("SecurityError,18,SecurityError,1,{URL},{URL}")
+    );
     assert!(navigations.is_empty(), "{navigations:?}");
 }
 
@@ -168,6 +171,38 @@ fn a_non_http_document_can_only_change_its_query_or_fragment() {
         ),
     );
     assert_eq!(text, "SecurityError,1");
+    assert!(navigations.is_empty(), "{navigations:?}");
+}
+
+/// `document.URL` and `document.documentURI` follow the current history entry as `location.href`
+/// does, while `document.baseURI` and a relative link keep resolving against the loaded address.
+#[test]
+fn a_pushed_entry_moves_document_url_and_document_uri() {
+    let (text, navigations, _js) = run(&format!(
+        "{OUT}\
+        var a = document.createElement('a');\
+        a.href = 'x';\
+        log.push(document.URL, document.documentURI, document.baseURI, a.href);\
+        history.pushState({{}}, '', '/a/b');\
+        log.push(document.URL, document.documentURI, document.URL === location.href);\
+        var b = document.createElement('a');\
+        b.href = 'x';\
+        log.push(document.baseURI, b.href);\
+        window.onpopstate = function () {{\
+          log.push('pop:' + document.URL + ':' + document.documentURI);\
+          out();\
+        }};\
+        history.back();"
+    ));
+    assert_eq!(
+        text,
+        format!(
+            "{URL},{URL},{URL},http://127.0.0.1:9/dir/x\
+             ,http://127.0.0.1:9/a/b,http://127.0.0.1:9/a/b,true\
+             ,{URL},http://127.0.0.1:9/dir/x\
+             ,pop:{URL}:{URL}"
+        )
+    );
     assert!(navigations.is_empty(), "{navigations:?}");
 }
 

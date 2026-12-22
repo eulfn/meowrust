@@ -5285,8 +5285,9 @@ fn install<'js>(
             .clear_attribute(id, qn(&name.to_ascii_lowercase()));
         Ok(())
     });
-    // `location` and `document.URL` report the address the document was loaded from. blitz keeps one
-    // document URL and a same-origin `<base href>` moves it, so that URL is `getBaseHref`, not this.
+    // The address the document was loaded from, which `getHref` reports and the origin checks use.
+    // blitz keeps one document URL and a same-origin `<base href>` moves it, so that URL is
+    // `getBaseHref`, not this; `document.URL` reads a same-document history entry when one moved it.
     let loaded = Rc::new(loaded);
     let cookie_get_url = loaded.clone();
     let cookie_set_url = loaded.clone();
@@ -7347,8 +7348,9 @@ pub fn prepare(
 ) -> Option<Js> {
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
-    // The address the document was loaded from, which `location` and `document.URL` report: blitz's
-    // own document URL moves under a same-origin `<base href>`, so the bindings get this one.
+    // The address the document was loaded from, which `getHref` reports and the origin checks use:
+    // blitz's own document URL moves under a same-origin `<base href>`, so the bindings get this one.
+    // `document.URL` starts here and follows a same-document history entry once one moved it.
     let loaded = base.and_then(|base| url::Url::parse(base).ok());
     // A document's name belongs to its schemeful site: a navigation to another one starts the name
     // over, so a value one site leaves is not read by the next (Firefox and Safari do the same), while
