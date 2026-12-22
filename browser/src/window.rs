@@ -19,7 +19,7 @@ use servo::{
 use url::Url;
 
 use crate::parser::typed_url;
-use crate::running_app_state::{RunningAppState, UserInterfaceCommand, WebViewCollection};
+use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand, WebViewCollection};
 
 // This should vary by zoom level and maybe actual text size (focused or under cursor)
 #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
@@ -122,6 +122,10 @@ impl ServoShellWindow {
         state: Rc<RunningAppState>,
         creation_type: TopLevelWebViewCreationRequest,
     ) -> WebView {
+        let asked = match &creation_type {
+            TopLevelWebViewCreationRequest::WithUrl(url) => Some(url.clone()),
+            TopLevelWebViewCreationRequest::WithCreateRequest(_) => None,
+        };
         let mut webview_builder = match creation_type {
             TopLevelWebViewCreationRequest::WithUrl(url) => {
                 WebViewBuilder::new(state.servo(), self.platform_window.rendering_context())
@@ -145,7 +149,7 @@ impl ServoShellWindow {
         }
 
         let webview = webview_builder.build();
-        self.add_webview(webview.clone());
+        self.add_webview(webview.clone(), asked);
 
         // If `self` is not in `state.windows`, our notify_accessibility_tree_update() will panic.
         if state.accessibility_active() {
@@ -179,6 +183,10 @@ impl ServoShellWindow {
         self.webview_collection.borrow().get(id).cloned()
     }
 
+    pub(crate) fn needs_update(&self) -> bool {
+        self.needs_update.get()
+    }
+
     pub(crate) fn set_needs_update(&self) {
         self.needs_update.set(true);
     }
@@ -196,15 +204,16 @@ impl ServoShellWindow {
         self.platform_window.clone()
     }
 
-    pub(crate) fn add_webview(&self, webview: WebView) {
+    pub(crate) fn add_webview(&self, webview: WebView, asked: Option<Url>) {
         webview.notify_theme_change(self.platform_window.theme());
-        self.webview_collection.borrow_mut().add(webview);
+        self.webview_collection.borrow_mut().add(webview, asked);
         self.set_needs_update();
         self.set_needs_repaint();
     }
 
     pub(crate) fn webview_ids(&self) -> Vec<WebViewId> {
-        self.webview_collection.borrow().creation_order.clone()
+        let webviews = self.webview_collection.borrow();
+        webviews.all_in_creation_order().map(|(id, _)| id).collect()
     }
 
     /// Returns all [`WebView`]s in creation order.
@@ -231,19 +240,58 @@ impl ServoShellWindow {
     }
 
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
-    pub(crate) fn activate_webview_by_index(&self, index_to_activate: usize) {
-        self.webview_collection
-            .borrow_mut()
-            .activate_webview_by_index(index_to_activate);
+    pub(crate) fn tabs(&self) -> Vec<Tab> {
+        self.webview_collection.borrow().tabs.clone()
+    }
+
+    /// Brings the tab at `index` to the front, and loads it if it is still to come. No such tab: nothing happens, as
+    /// a key can ask for one.
+    pub(crate) fn activate_tab(&self, state: &Rc<RunningAppState>, index: usize) {
+        let id = match self.tabs().get(index) {
+            Some(Tab::Open(id, _)) => *id,
+            Some(Tab::Saved(url)) => {
+                let request = TopLevelWebViewCreationRequest::WithUrl(url.clone());
+                let webview = self.create_toplevel_webview(state.clone(), request);
+                // It was added at the end, and its place is here.
+                self.webview_collection.borrow_mut().tabs.swap_remove(index);
+                webview.id()
+            },
+            None => return,
+        };
+        self.activate_webview(id);
+    }
+
+    fn close_tab(&self, index: usize) {
+        match self.tabs().get(index) {
+            Some(Tab::Open(id, _)) => self.close_webview(*id),
+            Some(Tab::Saved(_)) => {
+                self.webview_collection.borrow_mut().tabs.remove(index);
+                self.set_needs_update();
+            },
+            None => {},
+        }
+    }
+
+    /// Puts the last run's tabs around the one that is open.
+    pub(crate) fn add_saved_tabs(&self, before: Vec<Url>, after: Vec<Url>) {
+        let tabs = &mut self.webview_collection.borrow_mut().tabs;
+        tabs.splice(0..0, before.into_iter().map(Tab::Saved));
+        tabs.extend(after.into_iter().map(Tab::Saved));
         self.set_needs_update();
     }
 
+    /// The tab in front and its address.
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
-    pub(crate) fn get_active_webview_index(&self) -> Option<usize> {
-        let active_id = self.webview_collection.borrow().active_id()?;
-        self.webviews()
-            .iter()
-            .position(|webview| webview.0 == active_id)
+    pub(crate) fn active_address(&self) -> Option<(WebViewId, Url)> {
+        let webviews = self.webview_collection.borrow();
+        let tab = webviews.tabs.iter().find(|tab| webviews.is_active(tab))?;
+        Some((webviews.active()?.id(), webviews.url(tab)?))
+    }
+
+    #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
+    pub(crate) fn active_tab_index(&self) -> Option<usize> {
+        let webviews = self.webview_collection.borrow();
+        webviews.tabs.iter().position(|tab| webviews.is_active(tab))
     }
 
     pub(crate) fn update_and_request_repaint_if_necessary(&self, state: &RunningAppState) {
@@ -389,10 +437,8 @@ impl ServoShellWindow {
                         TopLevelWebViewCreationRequest::WithUrl(url),
                     );
                 },
-                UserInterfaceCommand::CloseWebView(id) => {
-                    self.set_needs_update();
-                    self.close_webview(id);
-                },
+                UserInterfaceCommand::ActivateTab(index) => self.activate_tab(state, index),
+                UserInterfaceCommand::CloseTab(index) => self.close_tab(index),
                 UserInterfaceCommand::NewWindow(creation_request) => {
                     let Some(create_platform_window) = create_platform_window else {
                         continue;
@@ -407,6 +453,12 @@ impl ServoShellWindow {
                     state.open_window(platform_window, creation_request);
                 },
             }
+        }
+
+        // The last loaded tab was closed and others are still to come: the window stays, with one of those.
+        let tabs = self.tabs().len();
+        if tabs > 0 && self.active_webview().is_none() {
+            self.activate_tab(state, tabs - 1);
         }
     }
 

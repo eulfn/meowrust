@@ -572,9 +572,9 @@ struct CmdArgs {
     #[bpaf(long)]
     zealous_gc: bool,
 
-    /// The url we should load.
-    #[bpaf(positional("URL"), fallback(String::from("servo:newtab")))]
-    url: String,
+    /// The url we should load. Without one the last run's tabs or the home page.
+    #[bpaf(positional("URL"))]
+    url: Option<String>,
 }
 
 fn update_preferences_from_command_line_arguments(
@@ -708,7 +708,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
     }
 
     let servoshell_preferences = ServoShellPreferences {
-        url: Some(cmd_args.url),
+        url: cmd_args.url,
         no_native_titlebar: cmd_args.no_native_titlebar,
         device_pixel_ratio_override: cmd_args.device_pixel_ratio,
         headless: cmd_args.headless,

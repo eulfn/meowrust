@@ -30,6 +30,9 @@ pub const SESSION_URL_MAX_BYTES: usize = SESSION_MAX_BYTES / MAX_OPEN_TABS;
 
 pub(crate) const SESSION_FILE: &str = "session";
 
+/// Starts the line that says which tab was in front. It is no URL, so a reader that does not know it skips it.
+const FRONT: &str = "front ";
+
 /// Held (flock) for as long as a run lives, so a second instance knows it is not the session's owner (F6).
 const LOCK_FILE: &str = "lock";
 
@@ -108,13 +111,18 @@ impl Session {
     /// opens the start page. A write failure is reported and ignored: losing the session must never
     /// take the window down.
     pub fn save(&self, urls: &[String]) {
+        self.save_front(urls, 0);
+    }
+
+    /// [`save`](Self::save), and which of `urls` was in front; past their end when none of them was.
+    pub fn save_front(&self, urls: &[String], front: usize) {
         if self.readonly {
             return;
         }
         let Some(path) = &self.path else {
             return;
         };
-        let text = bounded_file(urls);
+        let text = bounded_file(urls, front);
         if text.is_empty() {
             let _ = std::fs::remove_file(path);
             return;
@@ -177,6 +185,16 @@ impl Session {
             self.keep_unreadable();
         }
         urls
+    }
+
+    /// Which of [`load`](Self::load)'s URLs was in front; past their end when none of them was. The first when the
+    /// file does not say.
+    pub fn front(&self) -> usize {
+        let bytes = self.path.as_ref().and_then(|path| read_bounded(path).ok());
+        let text = String::from_utf8(bytes.unwrap_or_default()).unwrap_or_default();
+        text.lines()
+            .find_map(|line| line.strip_prefix(FRONT)?.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Rename a session this build cannot use to `session.unclean` — or `session.unclean-1`, `-2` … when
@@ -402,15 +420,21 @@ fn prune_unclean(path: &Path) {
 /// The session file's text, never longer than [`SESSION_MAX_BYTES`]: every URL at or under
 /// [`SESSION_URL_MAX_BYTES`] that fits is kept, in order, so the tab order a launch restores is the
 /// one that was saved. A URL that does not fit is skipped and the others keep their order, so a long
-/// URL loses only its own tab. Empty when no URL fits at all.
-fn bounded_file(urls: &[String]) -> String {
+/// URL loses only its own tab. Empty when no URL fits at all. The tab in `front` is counted among the kept ones.
+fn bounded_file(urls: &[String], front: usize) -> String {
+    let room = SESSION_MAX_BYTES - if front > 0 { FRONT.len() + 21 } else { 0 };
     let mut text = String::new();
-    for url in urls {
-        if url.len() + 1 > SESSION_URL_MAX_BYTES || text.len() + url.len() + 1 > SESSION_MAX_BYTES {
+    let mut kept_before = 0;
+    for (at, url) in urls.iter().enumerate() {
+        if url.len() + 1 > SESSION_URL_MAX_BYTES || text.len() + url.len() + 1 > room {
             continue;
         }
         text.push_str(url);
         text.push('\n');
+        kept_before += usize::from(at < front);
+    }
+    if kept_before > 0 {
+        text.insert_str(0, &format!("{FRONT}{kept_before}\n"));
     }
     text
 }
@@ -681,6 +705,20 @@ mod tests {
             .collect();
         session.save(&urls);
         assert_eq!(session.load(), urls);
+    }
+
+    #[test]
+    fn the_tab_in_front_is_counted_among_the_kept_ones() {
+        let home = home("front");
+        let session = Session::for_data_home(&home);
+        assert_eq!(session.front(), 0, "no file");
+        let long = format!("https://a.example/{}", "x".repeat(SESSION_URL_MAX_BYTES));
+        let urls = [&long, "https://b.example/", "https://c.example/"].map(str::to_owned);
+        for (front, kept) in [(0, 0), (1, 0), (2, 1), (3, 2), (usize::MAX, 2)] {
+            session.save_front(&urls, front);
+            assert_eq!(session.load(), urls[1..], "front {front}");
+            assert_eq!(session.front(), kept, "front {front}");
+        }
     }
 
     #[test]
