@@ -7456,6 +7456,25 @@ Not covered: `getTargetRanges()` stays empty; a paste has only its plain text; a
 Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/typed.sh`.
 Date: 2026-12-23.
 
+## D607: What is copied keeps its lines, and what is typed over text keeps its size
+
+Two paragraphs copied from a page came out as one line, words of different paragraphs run together, and a table lost its columns.
+Servo set the texts of a selection one after the other. And letters typed over selected text in an editable box, or pasted after a
+cut, were as large as they can be.
+
+- The text of a selection, for the clipboard and for `getSelection().toString()`, has a new line for each block and each `<br>`, an
+  empty line after a paragraph, and a tab between the cells of a table. What floats or is placed somewhere else does not break the
+  line. This is what Brave does (`~/orch/lab/window/site/copy.html`), but for the line break it sets before and after a table.
+- White space that is not shown at the start or the end of a line is left out; `white-space: pre` and `break-spaces` keep it.
+- `innerText` puts list items, flex and grid boxes on lines of their own; Servo did so for `display: block` alone.
+- In an editable box the size of the text that was there is compared with the new one before it is set again, and "14px" is read as
+  a size. Upstream took both for unknown and set size 7.
+
+Not covered: only plain text is copied, without bold, links or pictures; the text on a `<button>` is left out, Brave copies it.
+
+Verify: `browser/tests/controls.rs`.
+Date: 2026-12-23.
+
 ## D609: The steps a page made within itself never pass to another site's page
 
 Why: `pushState` and `#` add steps to the history that belong to a page. When another page took that page's place, the engine gave

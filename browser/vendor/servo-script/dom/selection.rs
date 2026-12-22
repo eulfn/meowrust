@@ -18,6 +18,8 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_base::text::{
     AssumeUnder4GB, RangeAny, Utf16CodeUnits, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset,
 };
+use style::computed_values::display::T as Display;
+use style::values::specified::box_::DisplayOutside;
 
 use crate::dom::abstractrange::bp_position;
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -40,7 +42,9 @@ use crate::dom::range::Range;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionBoundary, SelectionRange};
 use crate::dom::staticrange::StaticRange;
 use crate::dom::traversal::FlatTreeForSelectionNoGcTraversal;
-use crate::dom::types::{HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
+use crate::dom::types::{
+    HTMLBRElement, HTMLInputElement, HTMLParagraphElement, HTMLTextAreaElement, ShadowRoot,
+};
 use crate::dom::{
     CharacterData, Element, FlatTreeParent, Node, NodeDamage, NodeFlags, NodeTraits, StartOrEnd,
 };
@@ -1468,8 +1472,20 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         };
 
         let mut user_select_cache = Default::default();
-        let mut string = DOMString::new();
-        for node in visible_selection.traversal() {
+        let mut lines = TextInLines::default();
+        let mut traversal = visible_selection.traversal();
+        while let Some(step) = traversal.step() {
+            // meowrust: upstream sets the texts of all paragraphs, lines and cells one after the other (D607).
+            let (node, is_entering) = match &step {
+                PrePostIteration::Enter(node) => (node, true),
+                PrePostIteration::Leave(node) => (node, false),
+            };
+            if let Some(element) = node.downcast::<Element>() {
+                lines.pass(element, is_entering);
+            }
+            if !is_entering {
+                continue;
+            }
             let Some(character_data) = node.downcast::<CharacterData>() else {
                 continue;
             };
@@ -1482,10 +1498,62 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
             let Some(text) = character_data.rendered_text(range) else {
                 continue;
             };
-            string.push_str(&text);
+            let parent = character_data.upcast::<Node>().GetParentElement();
+            lines.push(
+                &text,
+                parent.is_some_and(|parent| parent.shows_all_white_space()),
+            );
         }
 
-        string
+        lines.text.into()
+    }
+}
+
+/// meowrust: the text of a selection as a person reads it, in the way of other browsers: a new line for each block, an empty
+/// one round a paragraph, a tab between the cells of a table (D607).
+#[derive(Default)]
+struct TextInLines {
+    text: String,
+    /// The space at the end of `text` is not shown when a line ends there.
+    may_end_in_space: bool,
+    /// Line breaks and tabs that go in when more text follows.
+    breaks: usize,
+    tabs: usize,
+}
+
+impl TextInLines {
+    fn push(&mut self, mut text: &str, shows_all_white_space: bool) {
+        if !shows_all_white_space && (self.breaks > 0 || self.text.is_empty()) {
+            text = text.trim_start_matches(' ');
+        }
+        if text.is_empty() {
+            return;
+        }
+        if self.breaks > 0 && self.may_end_in_space && self.text.ends_with(' ') {
+            self.text.pop();
+        }
+        self.may_end_in_space = !shows_all_white_space;
+        if !self.text.is_empty() {
+            self.text.push_str(&"\n".repeat(self.breaks));
+        }
+        self.text.push_str(&"\t".repeat(self.tabs));
+        self.text.push_str(text);
+        (self.breaks, self.tabs) = (0, 0);
+    }
+
+    /// The start or the end of an element.
+    fn pass(&mut self, element: &Element, is_entering: bool) {
+        match element.computed_display_in_flow() {
+            None | Some(Display::None) => {},
+            Some(_) if element.is::<HTMLBRElement>() => self.breaks += usize::from(is_entering),
+            Some(Display::TableCell) => self.tabs += usize::from(!is_entering),
+            Some(Display::TableRow) => (self.breaks, self.tabs) = (self.breaks.max(1), 0),
+            Some(display) if display.outside() == DisplayOutside::Inline => {},
+            Some(_) if !is_entering && element.is::<HTMLParagraphElement>() => {
+                self.breaks = self.breaks.max(2)
+            },
+            Some(_) => self.breaks = self.breaks.max(1),
+        }
     }
 }
 
@@ -1757,6 +1825,17 @@ impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
     type Item = UnrootedDom<'no_gc, Node>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let PrePostIteration::Enter(node) = self.step()? {
+                return Some(node);
+            }
+        }
+    }
+}
+
+impl<'no_gc> VisibleSelectionTraversal<'no_gc> {
+    /// meowrust: the ends of the nodes as well as their starts.
+    fn step(&mut self) -> Option<PrePostIteration<UnrootedDom<'no_gc, Node>>> {
         while !self.finished {
             let following = if std::mem::take(&mut self.skip_subtree) {
                 self.following.next_skipping_subtree()?
@@ -1788,10 +1867,11 @@ impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
                     {
                         self.skip_subtree = true;
                     }
-                    return Some(node);
+                    return Some(PrePostIteration::Enter(node));
                 },
                 PrePostIteration::Leave(node) => {
                     self.finished = &**node == self.end.node();
+                    return Some(PrePostIteration::Leave(node));
                 },
             }
         }

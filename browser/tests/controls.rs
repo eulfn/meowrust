@@ -223,6 +223,42 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     );
     ask("box.onbeforeinput = box.oninput = null, box.contentEditable = true, box.textContent = ''");
 
+    // What is typed over other text is as large as that was. What is cut keeps its lines.
+    ask(
+        "box.style.font = '14px monospace', box.textContent = 'ab cd', getSelection().setBaseAndExtent(box.firstChild, 3, box.firstChild, 5)",
+    );
+    press(Key::Character("x".into()), Modifiers::empty());
+    assert_eq!(ask("box.innerHTML"), "ab x");
+    ctrl("a");
+    press(Key::Character("y".into()), Modifiers::empty());
+    assert_eq!(ask("box.innerHTML"), "y");
+    ask("box.innerHTML = '<div>a</div><div>b</div>'");
+    ctrl("a");
+    ctrl("x");
+    assert_eq!(*desk.clipboard.borrow(), "a\nb");
+    ctrl("v");
+    assert_eq!(
+        ask("box.innerText + box.querySelectorAll('font').length"),
+        "a\nb0"
+    );
+    ask("box.textContent = box.style.font = ''");
+    *desk.clipboard.borrow_mut() = "abc".into();
+    // The text of a selection, as in other browsers.
+    assert_eq!(
+        ask("(() => {
+            const at = document.body.appendChild(document.createElement('div')), all = getSelection();
+            const read = html => { at.innerHTML = html, all.selectAllChildren(at); return JSON.stringify(String(all)); };
+            const texts = ['<p>One  <b>two</b></p> <p>three</p>', 'a<br>b<br><br>c<div>d <div>e<br></div></div>f',
+                '<table><tr><td>g<td>h<tr><td>i<td>j</table>', '<pre>k\\n  l</pre><ul><li>m<li>n</ul>',
+                '<span>o</span> p<i style=float:left>q</i><i style=display:inline-block>r</i><i hidden>s</i><div hidden>t</div>u',
+                'v <p>w</p> x <pre>  y  </pre>z'].map(read);
+            at.innerHTML = '<ul><li>1<li>2</ul><section style=display:flex>3</section>4', texts.push(JSON.stringify(at.innerText));
+            at.remove();
+            return texts.join(' ');
+        })()"),
+        r#""One two\n\nthree" "a\nb\n\nc\nd\ne\nf" "g\th\ni\tj" "k\n  l\nm\nn" "o pqru" "v\nw\n\nx\n  y  \nz" "1\n2\n3\n4""#
+    );
+
     // A space that a page does not let into its field does not scroll the page.
     ask(
         "document.body.style.height = '2000px', document.querySelector('input').onbeforeinput = event => event.preventDefault()",

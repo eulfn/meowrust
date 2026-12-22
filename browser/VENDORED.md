@@ -23,7 +23,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   `display_list/paint_traversal.rs`; the script's side is in `dom/svg` of `servo-script`. Upstream has none of it (issue 50653).
   Test: `tests/controls.rs`.
   Also where a part of a text stands (D604): `query.rs`, `layout_impl.rs`, and `advances_of` in `fragment_tree/fragment.rs`, which
-  was a part of `display_list/mod.rs`.
+  was a part of `display_list/mod.rs`. And `innerText` gives list items, flex and grid boxes their own line (D607, `query.rs`).
 - `servo-layout-api` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-layout-api 0.9.0 as it is on crates.io"). Changed: one
   question more, `query_text_boxes` (D604). It is asked in `dom/range/range.rs` and `dom/window/window.rs` of `servo-script`.
   Test: `tests/controls.rs`.
@@ -70,7 +70,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   `tests/uploads.rs`, `tests/downloads.rs`.
   Also: a `<select>` menu stays open at the first click and opens by key (`dom/html/form_controls/htmlselectelement.rs`), paste,
   cut and "select all" in editable boxes (`dom/document/editing.rs`), what is typed in the events a page gets
-  (D606, `dom/execcommand/execcommands.rs`, `dom/event/inputevent.rs`), pages write the clipboard only after a click and never
+  (D606, `dom/execcommand/execcommands.rs`, `dom/event/inputevent.rs`), the lines of copied text (D607, `dom/selection.rs`,
+  `dom/element/element.rs`) and the size of text typed over other text (`dom/execcommand/contenteditable/range.rs`), pages write the clipboard only after a click and never
   read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`), undo in text
   fields (D603, `dom/html/form_controls/text_input.rs` and `text_control.rs`, `dom/document/editing.rs`). Tests:
   `tests/controls.rs`, `tests/headless.rs`.
