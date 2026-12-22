@@ -26,6 +26,8 @@ use servo_media_player::source_buffer::{BadData, SourceBuffer, SourceInit};
 /// Nanoseconds. Signed: a page can move media to before 0.
 type Time = i64;
 const MS: Time = 1_000_000;
+/// 18 years. A page or a file can name any time, and the sum of a few up to here still is one.
+const FAR: Time = Time::MAX / 16;
 /// Two frames this close belong together: containers round their times.
 const NEAR: Time = 100 * MS;
 /// Many files begin a little after 0, and the player begins by asking for 0.
@@ -51,6 +53,13 @@ struct Frame {
     key: bool,
     /// Counts the runs of frames that were appended one after the other.
     group: u32,
+}
+
+impl Frame {
+    /// With what is kept for each: a file can have millions of frames with nothing in them.
+    fn bytes(&self) -> usize {
+        self.buffer.size() + 512
+    }
 }
 
 /// The last frame that was handed out.
@@ -135,7 +144,7 @@ impl Track {
             let Some(frame) = self.frames.remove(&at) else {
                 continue;
             };
-            self.bytes -= frame.buffer.size();
+            self.bytes -= frame.bytes();
             if keep.is_some()
                 && self
                     .sent
@@ -179,9 +188,9 @@ impl Track {
             self.remove(frame.from, frame.to - MS / 2, Some(self.group));
         }
         self.group_end = Some(self.group_end.map_or(frame.to, |end| end.max(frame.to)));
-        self.bytes += frame.buffer.size();
+        self.bytes += frame.bytes();
         if let Some(old) = self.frames.insert(at, frame) {
-            self.bytes -= old.buffer.size();
+            self.bytes -= old.bytes();
         }
     }
 
@@ -209,7 +218,7 @@ impl Track {
 
     fn next(&mut self) -> Option<(gstreamer::Buffer, gstreamer::Caps)> {
         let at = if let Some(wanted) = self.wanted {
-            let near = wanted + if wanted == 0 { NEAR_START } else { NEAR };
+            let near = wanted.saturating_add(if wanted == 0 { NEAR_START } else { NEAR });
             // Nothing for that time yet: it is waited for.
             self.frames
                 .values()
@@ -314,7 +323,7 @@ impl State {
             let ranges = track.ranges();
             let here = ranges
                 .iter()
-                .find(|r| r.start <= position + NEAR && r.end > position - NEAR);
+                .find(|r| r.start <= position.saturating_add(NEAR) && r.end > position - NEAR);
             let is_last = here.is_some() && here == ranges.last();
             if self.ended && (is_last || ranges.last().is_none_or(|last| last.end <= position)) {
                 continue;
@@ -812,7 +821,7 @@ impl SourceBuffer for GStreamerSourceBuffer {
             track.new_group();
         }
         let buffer = &mut state.buffers[self.id];
-        buffer.offset = time(offset);
+        buffer.offset = time(offset).clamp(-FAR, FAR);
         if buffer.sequence {
             buffer.group_start = Some(buffer.offset);
         }
@@ -1178,18 +1187,25 @@ impl MediaSource {
             segment.and_then(|e| e.segment().downcast_ref::<gstreamer::ClockTime>().cloned());
         let shift = segment.map_or(0, |s| {
             let of = |t: Option<gstreamer::ClockTime>| t.map_or(0, |t| t.nseconds() as Time);
-            of(s.time()) - of(s.start())
+            of(s.time()).saturating_sub(of(s.start()))
         });
-        let mut from = pts.nseconds() as Time + shift;
+        let mut from = (pts.nseconds() as Time).saturating_add(shift);
         let length = buffer.duration().map_or(0, |d| d.nseconds() as Time);
         let key = !buffer.flags().contains(gstreamer::BufferFlags::DELTA_UNIT);
+        let dts = buffer
+            .dts()
+            .map(|dts| (dts.nseconds() as Time).saturating_add(shift));
+        let is_near = |times: &[Time]| times.iter().all(|time| (-FAR..=FAR).contains(time));
+        if !is_near(&[from, length, dts.unwrap_or(0)]) {
+            return;
+        }
 
         let mut state = self.lock();
         let state = &mut *state;
         let track = &mut state.tracks[n];
         let owner = &mut state.buffers[track.owner];
-        let mut at = match (buffer.dts(), track.last) {
-            (Some(dts), _) => dts.nseconds() as Time + shift,
+        let mut at = match (dts, track.last) {
+            (Some(dts), _) => dts,
             // WebM has only one time: its frames are shown in the order they are decoded.
             (None, _) if !mp4 => from,
             // Decoded before 0, which the demuxer cannot say: it has to stay before those that need it.
@@ -1212,7 +1228,10 @@ impl MediaSource {
         from += owner.offset;
         at += owner.offset;
         let to = from + length;
-        if from < owner.window.start || to.saturating_sub(MS) > owner.window.end {
+        if from < owner.window.start
+            || to.saturating_sub(MS) > owner.window.end
+            || !is_near(&[from, at, to])
+        {
             track.needs_key = true;
             return;
         }

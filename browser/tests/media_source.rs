@@ -137,6 +137,12 @@ const play = async (webm) => {
     is('active', source.activeSourceBuffers.length, 2);
     is('state with nothing to show', video.readyState, 1);
 
+    // Further away than any time is: nothing of it is kept. It ended the whole browser.
+    one.timestampOffset = 9223372036;
+    await add(one, picture[1]);
+    is('too far away', ranges(one), '');
+    one.timestampOffset = 0;
+
     // It plays up to the end of what is there, waits, and goes on by itself.
     video.play();
     await add(one, ...picture.slice(1, 3));
@@ -194,8 +200,19 @@ const play = async (webm) => {
     is('closed', source.readyState, 'closed');
     is('gone', source.sourceBuffers.length, 0);
 };
+// A jump to a time that is none. It ended the page, and all that share its thread.
+const far = async () => {
+    const source = new MediaSource(), known = heard(video, 'loadedmetadata');
+    video.src = URL.createObjectURL(source);
+    await heard(source, 'sourceopen');
+    await add(source.addSourceBuffer('video/mp4; codecs=\"avc1.42c00a\"'), pieces(bytes(CLIPS['video.mp4']))[0]);
+    await known;
+    source.duration = 1e11;
+    video.currentTime = 1e11;
+    await pause(500);
+};
 let result = '';
-(async () => { await play(true); await play(false); await arrives('sound.ogg', 1); await plain(); await arrives('video.mp4', 4); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
+(async () => { await play(true); await play(false); await far(); await arrives('sound.ogg', 1); await plain(); await arrives('video.mp4', 4); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
 ";
 
 #[test]
