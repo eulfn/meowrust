@@ -37,7 +37,7 @@ URL.revokeObjectURL(made);
 save('data:text/plain,short', '../c.txt');
 save('/page', 'page.txt');
 </script>";
-/// The same without a name, and a link to nothing.
+/// The same without a name, so that only its type tells the ending, and a link to nothing.
 const OPENED: &str = "<a href=/none download=none.txt></a><script>
 document.querySelector('a').click();
 location = URL.createObjectURL(new Blob(['zip'], { type: 'application/zip' }));
@@ -64,7 +64,12 @@ fn answer(path: &str) -> (&'static str, usize, &'static str) {
             49,
             "<iframe src=/two.zip></iframe><iframe src=/named>",
         ),
-        "/made" => ("Content-Type: text/html", MADE.len(), MADE),
+        // What the page may read does not limit what the user saves.
+        "/made" => (
+            "Content-Type: text/html\r\nContent-Security-Policy: connect-src 'none'",
+            MADE.len(),
+            MADE,
+        ),
         "/opened" => ("Content-Type: text/html", OPENED.len(), OPENED),
         "/elsewhere" => ("Content-Type: text/html", ELSEWHERE.len(), ELSEWHERE),
         "/leaked" => ("Content-Type: text/html", 6, "leaked"),
@@ -202,7 +207,7 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
         seven[0],
         seven[1],
         seven[2],
-        "download: zip",
+        "download.zip: zip",
         seven[3],
         seven[4],
         seven[5],

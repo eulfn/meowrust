@@ -7049,8 +7049,10 @@ asks before it sends one by itself": same row, same click rule, same folder.
 - `blob:` and `data:` do not come over HTTP, so there is a second place at the end of `main_fetch`. There also a blob that the
   engine cannot show, opened without any link, becomes a file.
 - A download link to nothing (404, no connection) shows in the row that it failed. A link that does nothing at all looks broken.
-- The request counts as a navigation: a page's `connect-src` rule is about what the page may read, and it reads nothing here.
+- A page's own policy (`Content-Security-Policy`) does not limit it. The engine would take `connect-src`, which is about what a
+  page may read. It reads nothing here, and it may open the same address as a link anyway.
 - A frame with `sandbox` and without `allow-downloads` cannot do it.
+- A file that comes without any name gets its ending from its type: a PDF that a page made and opened is `download.pdf`.
 
 Rejected: a script of ours put into every page. It does not see a click on a link outside the page unless it replaces the page's
 own functions, and a page can take it apart.
@@ -7058,7 +7060,7 @@ own functions, and a page can take it apart.
 Cost: a build of `servo-script` takes about 160 seconds, each time one of its files is new. `scripts/browser_gate.sh` therefore
 no longer makes every file new after another checkout's turn, only the crates whose content differs from what was built last.
 
-Not covered: a file without a name in the link is called `download`, without an ending. Letters outside ASCII become `_`.
+Not covered: letters outside ASCII in a name become `_`.
 
 Verify: `browser/tests/downloads.rs`; by hand with `~/orch/lab/window/site/made.html`.
 Date: 2026-12-22.

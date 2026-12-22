@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
 use egui::{Panel, ScrollArea, Ui};
 use headers::HeaderMap;
+use mime_guess::{Mime, mime};
 use net::download::{DOWNLOADS, Download, Downloads};
 use net::fetch::methods::Data;
 use net_traits::NetworkError;
@@ -119,6 +120,16 @@ fn is_file(request: &Request, response: &Response) -> bool {
         }
 }
 
+/// For a file that came without a name, as a PDF that a page made and opened.
+fn ending(kind: &Mime) -> Option<&'static str> {
+    if *kind == mime::APPLICATION_OCTET_STREAM {
+        return None;
+    }
+    let known = mime_guess::get_mime_extensions(kind)?;
+    let usual = |ending: &&&str| kind.subtype() == **ending || **ending == "txt";
+    known.iter().find(usual).or(known.first()).copied()
+}
+
 fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWaker>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let Download {
@@ -148,7 +159,16 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
     }
     let id = NEXT.fetch_add(1, Relaxed);
     let disposition = header(&headers, "content-disposition");
-    let name = meow_nav::download::file_name(disposition.as_deref(), url.as_url());
+    let mut name = meow_nav::download::file_name(disposition.as_deref(), url.as_url());
+    let named = disposition.is_some_and(|value| value.contains("filename"));
+    if !named
+        && !name.contains('.')
+        && let Some(ending) = extract_mime_type_as_mime(&headers)
+            .as_ref()
+            .and_then(ending)
+    {
+        name = format!("{name}.{ending}");
+    }
     let packed = headers.contains_key("content-encoding"); // then the length is not the file's
     let length = header(&headers, "content-length").filter(|_| !packed);
     files.push(File {

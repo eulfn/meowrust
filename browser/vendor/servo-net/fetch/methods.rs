@@ -309,6 +309,10 @@ pub(crate) fn convert_request_to_csp_request(request: &Request) -> Option<csp::R
     if request.is_internal_request == InternalRequest::Yes {
         return None;
     }
+    // meowrust: by the table this would be `connect-src`, which is about what a page reads. It never sees this answer.
+    if request.initiator == Initiator::Download {
+        return None;
+    }
     let origin = match &request.origin {
         Origin::Client => return None,
         Origin::Origin(origin) => origin,
