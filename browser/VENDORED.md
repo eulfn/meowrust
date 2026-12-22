@@ -24,7 +24,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   Also `media_source.rs`, all ours: what a page hands over with `MediaSource` is cut into frames here and given to the player
   by time (D593). And a video stays at its end: `GstPlay` goes back to the first picture when it is paused there, and pages
   do that. The player tells its time every 40 ms, not every 500 (D596). A jump ends, also
-  in Ogg and when the video is taken away, and the length is known from the start (D597). Test: `tests/media_source.rs`.
+  in Ogg and when the video is taken away, and the length is known from the start (D597); jumps in MP4 in pieces, whose kept file has no name (D599). Test: `tests/media_source.rs`.
 - `servo-media-player` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-media-player 0.9.0 as it is on crates.io").
   Changed: `source_buffer.rs` and three methods of `Player`, the calls between a page's `MediaSource` and the player.
 - `servo-net` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-net 0.9.0 as it is on crates.io"). Changed, each place
