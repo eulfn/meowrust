@@ -33,6 +33,8 @@ Exact versions are pinned in the workspace `Cargo.toml`; why each was chosen is 
 | `meow-cli` | `meow dump`: the html5ever tree and title of a page. A debug tool, not the browser. |
 | `meow-corpus`, `meow-conformance`, `meow-css-smoke` | Tests only: hostile pages and scripts, the html5lib suites, CSS layout boxes. |
 
+The browser on Servo that will replace `meow-shell` and its engine is in `browser/`, a workspace of its own, not a crate of this one: `browser/VENDORED.md` says what is copied and what is ours, `scripts/browser_gate.sh` checks it.
+
 ## A typed address to pixels
 
 1. Ctrl+L opens the address entry (`key_action`); Enter calls `Navigator::enter`, which runs `parse_entry`:

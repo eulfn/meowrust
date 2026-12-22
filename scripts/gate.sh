@@ -496,6 +496,19 @@ if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
   fi
 fi
 
+# The browser on Servo is a workspace of its own and slow to build, so only a branch that changes it, or a crate it
+# uses, checks it.
+if [ -z "$CRATE" ] && [ -d "$ROOT/browser" ] && git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
+  base=$(git -C "$ROOT" merge-base origin/staging HEAD 2>/dev/null || true)
+  if [ -n "$base" ] && ! git -C "$ROOT" diff --quiet "$base" HEAD -- browser scripts/browser_gate.sh \
+    crates/meow-nav crates/meow-profile; then
+    if ! bash "$SCRIPT_DIR/browser_gate.sh" >"$TMP/browser.log" 2>&1; then
+      step_fail BROWSER "bash scripts/browser_gate.sh" "$TMP/browser.log"
+    fi
+    tail -1 "$TMP/browser.log"
+  fi
+fi
+
 # `.hermes/` is this machine's planning space, never the repo's: a clone without the checkout's local
 # ignore can `git add -A` it into a commit again (it happened once). A branch that adds any path under
 # `.hermes/` fails the gate, so the next clone cannot repeat it. HEAD, not the worktree: the branch is

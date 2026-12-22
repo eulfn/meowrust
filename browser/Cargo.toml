@@ -1,0 +1,66 @@
+[package]
+name = "meowrust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "The meowrust browser on the Servo engine. The window code under src/ comes from servoshell: see VENDORED.md."
+license = "MPL-2.0"
+
+# Its own workspace: the crates in ../crates use stylo too, with other features.
+[workspace]
+exclude = ["vendor"]
+
+[features]
+default = ["bundled", "webgpu", "webgl", "multiprocess", "js_jit", "media-gstreamer"]
+bundled = ["servo/bundled"]
+js_jit = ["servo/js_jit"]
+multiprocess = ["servo/multiprocess"]
+webgl = ["servo/webgl"]
+webgpu = ["servo/webgpu"]
+# Video and sound. Needs libgstreamer1.0-dev, libgstreamer-plugins-base1.0-dev and libgstreamer-plugins-bad1.0-dev.
+media-gstreamer = ["servo/media-gstreamer"]
+
+[dependencies]
+servo = { version = "=0.9.0", default-features = false, features = ["aws-lc-rs", "clipboard", "harfrust", "default_web_features"] }
+servo-allocator = { version = "=0.9.0", features = ["use-jemalloc"] }
+webdriver_server = { package = "servo-webdriver-server", version = "=0.9.0" }
+accesskit = "0.24.0"
+backtrace = "0.3"
+bpaf = { version = "0.9.26", features = ["derive"] }
+cfg-if = "1.0.4"
+crossbeam-channel = "0.5"
+dirs = "7.0"
+dpi = "0.1"
+egui = "0.34.3"
+egui-winit = { version = "0.34.3", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
+egui_glow = { version = "0.34.3", features = ["winit"] }
+euclid = "0.22"
+glow = "0.17.0"
+headers = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+itertools = "0.15"
+keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
+libc = "0.2"
+log = "0.4.32"
+mime_guess = "2.0.5"
+raw-window-handle = "0.6"
+rfd = "0.18.0"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "logging", "std", "tls12"] }
+serde_json = "1.0"
+signal-hook-registry = "1.4.8"
+surfman = { version = "0.14.0", features = ["sm-x11"] }
+tokio = "1"
+url = "2.5"
+winit = "0.30.13"
+
+[lints.rust]
+# Parts of servoshell this build leaves out, still named in its files.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gamepad", "webxr", "devtools", "tracing", "tracing-hitrace", "tracing-perfetto", "debugmozjs"))', 'cfg(coverage)', 'cfg(llvm_pgo)'] }
+
+[profile.release]
+debug = false
+strip = true
+
+[patch.crates-io]
+servo-media-gstreamer = { path = "vendor/servo-media-gstreamer" }
