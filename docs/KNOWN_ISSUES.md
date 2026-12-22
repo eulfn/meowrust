@@ -422,7 +422,8 @@
   the whole site, so a site with large databases writes more slowly. Transactions are not isolated from one another
   (two readwrite transactions on one store interleave their requests), a request made after its
   transaction committed throws `TransactionInactiveError` but one made late in a promise chain is
-  still accepted, a version change does not wait for other connections to close (no `blocked`), an
+  still accepted, a version change fires `versionchange` on the other open connections and
+  `blocked` on the request while one is still open, and upgrades once the last one closes (D557), an
   index is rebuilt from the records on each read, and a success handler that throws does not abort
   its transaction.
 - **`<canvas>` 2D drawing is partial (D376)**: shapes, paths (with Path2D and SVG path data), arcs,
