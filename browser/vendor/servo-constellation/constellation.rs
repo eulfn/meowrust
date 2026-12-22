@@ -1396,6 +1396,9 @@ where
                     let (new_pipeline_id, viewport_details) =
                         (change.new_pipeline_id, change.viewport_details);
                     if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                        if let Some(replaced) = &change.replace {
+                            webview.session_history.drop_steps_within(replaced, None);
+                        }
                         webview.add_pending_change(change);
                     }
                     return self.new_pipeline(
@@ -4804,6 +4807,26 @@ where
             }
         }
 
+        // meowrust: a page typed in the place of one the history had moved to (see `LoadUrl`) is still on its way. The history
+        // moves on from there, so it is dropped, or it would come in front of a step that is not its own.
+        let top_level_id = BrowsingContextId::from(webview_id);
+        if browsing_context_changes.contains_key(&top_level_id) {
+            let dropped: Vec<_> = self
+                .webviews
+                .get(&webview_id)
+                .into_iter()
+                .flat_map(|webview| webview.pending_changes.iter())
+                .filter(|change| {
+                    change.browsing_context_id == top_level_id &&
+                        matches!(change.replace, Some(NeedsToReload::Yes(..)))
+                })
+                .map(|change| change.new_pipeline_id)
+                .collect();
+            for pipeline_id in dropped {
+                self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+            }
+        }
+
         let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
             .drain()
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
@@ -5022,6 +5045,10 @@ where
 
         let (old_pipeline_id, parent_pipeline_id, webview_id) =
             match self.browsing_contexts.get_mut(&browsing_context_id) {
+                // meowrust: Forward to the page still on screen, after a Back that waits. It would be unloaded.
+                Some(browsing_context) if browsing_context.pipeline_id == new_pipeline_id => {
+                    return None;
+                },
                 Some(browsing_context) => {
                     let old_pipeline_id = browsing_context.pipeline_id;
                     browsing_context.update_current_entry(new_pipeline_id);
@@ -5797,6 +5824,11 @@ where
                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                     change.replace
                 {
+                    let new_url = self.pipelines.get(&change.new_pipeline_id);
+                    webview.session_history.drop_steps_within(
+                        &replace_reloader,
+                        new_url.map(|pipeline| &pipeline.url),
+                    );
                     webview.session_history.replace_reloader(
                         replace_reloader.clone(),
                         NeedsToReload::No(change.new_pipeline_id),
