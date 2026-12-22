@@ -214,6 +214,15 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     );
     ask("field.value = 'new', field.setSelectionRange(3, 3)");
     assert_eq!(undo(), "new");
+    // Letters that no longer fit are no steps, and a page may write back what stands there.
+    ask("field.value = '', field.maxLength = 3");
+    write("abcde");
+    assert_eq!([ask("field.value"), undo()], ["abc", ""]);
+    ask(
+        "document.body.append(window.field = document.createElement('textarea')), field.oninput = () => { field.value = field.value }, field.focus()",
+    );
+    write("a b");
+    assert_eq!([undo(), undo()], ["a", ""]);
 
     // A drawing that names its namespace, and one that changes when it is there.
     let colours = |at: &[u32]| {

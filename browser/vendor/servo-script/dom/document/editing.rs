@@ -765,6 +765,14 @@ impl EditingContext {
         }
     }
 
+    /// meowrust: only in fields so far.
+    pub(crate) fn undo(&self, cx: &mut JSContext, redo: bool) -> bool {
+        match self {
+            EditingContext::TextControl(element) => element.text_control_element().undo(cx, redo),
+            EditingContext::Document(..) => false,
+        }
+    }
+
     pub(crate) fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
         if let Some(node) = self.event_target().downcast::<Node>() {
             // A previous event listener, such as keydown or beforeinput, might have
@@ -815,6 +823,16 @@ impl EditingContext {
             },
         }
     }
+}
+
+/// meowrust: `Some(false)` for undo and `Some(true)` for redo. `EditingAction` is not ours to add them to.
+pub(crate) fn undo_or_redo_from_keyboard_event(event: &KeyboardTypesEvent) -> Option<bool> {
+    ShortcutMatcher::new(event.state, event.key.clone(), event.modifiers)
+        .shortcut(CMD_OR_CONTROL, 'Z', || Some(false))
+        .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'Z', || Some(true))
+        .shortcut(CMD_OR_CONTROL, 'Y', || Some(true))
+        .otherwise(|| None)
+        .flatten()
 }
 
 pub(crate) fn editing_action_from_keyboard_event(

@@ -77,6 +77,23 @@ pub(crate) trait TextControlElement {
         true // TODO: Return true if the action can have any effect.
     }
 
+    /// meowrust: Ctrl+Z and Ctrl+Y. Says whether something changed.
+    fn undo(&self, cx: &mut JSContext, redo: bool) -> bool {
+        let input_type = match redo {
+            true => InputEventType::HistoryRedo,
+            false => InputEventType::HistoryUndo,
+        };
+        if self.is_read_only_or_disabled() ||
+            !self.text_input().can_undo(redo) ||
+            self.fire_beforeinput_event(cx, None, input_type)
+        {
+            return false;
+        }
+        self.text_input_mut().undo(redo);
+        self.handle_key_reaction(cx, KeyReaction::DispatchInput(None, input_type));
+        true
+    }
+
     /// Returns true if and only if the editing action should be canceled.
     fn maybe_fire_beforeinput_event_for_editing_action(
         &self,
