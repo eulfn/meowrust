@@ -1820,10 +1820,11 @@
   tagInterface("HTMLAudioElement", ["audio"], HTMLMediaElement);
   tagInterface("HTMLVideoElement", ["video"], HTMLMediaElement);
   // `Document`, `HTMLDocument` and `Window` exist for `instanceof` and `.prototype` reads, and build
-  // nothing. The document here is a plain object, not a `Node` wrapper, so `Document.prototype` sits
-  // on `EventTarget` rather than `Node`, and the document's members are its own: a page that patches
-  // `Document.prototype.x` does not reach `document.x` (KNOWN_ISSUES). The global's prototype becomes
-  // `Window.prototype` where the document is made.
+  // nothing. The document here is not a `Node` wrapper, so `Document.prototype` sits on
+  // `EventTarget` rather than `Node`. Its members belong on `Document.prototype` (below), so a page
+  // that wraps one — `Document.prototype.getElementById = ...` — reaches `document.x`; `document`
+  // itself owns only its listener table. The global's prototype becomes `Window.prototype` where
+  // the document is made.
   class Document extends EventTarget {
     constructor() { throw new TypeError("Illegal constructor"); }
   }
@@ -1870,13 +1871,15 @@
     };
     return items;
   };
-  const document = watch({
+  // The document's members live on `Document.prototype`, not on the instance, so a page that wraps
+  // one (`Document.prototype.getElementById = ...`) reaches `document.x`. The listener table stays
+  // its own, as `EventTarget`'s constructor makes it.
+  const documentMembers = {
     nodeType: 9,
     // The document is not a document node here, so there is no parent document to point at; the
     // spec answers null all the same, and code that spots a Document by `ownerDocument === null`
     // needs that. A node's `ownerDocument` is the document (see `Node`).
     ownerDocument: null,
-    _l: {},
     // The document is a plain object here, not a `Node` wrapper, so this is the one identity
     // comparison a page can call on it: true only for the document itself.
     isSameNode(other) { return other === document; },
@@ -2029,8 +2032,9 @@
     cloneNode() { return null; },
     get location() { return g.location; },
     set location(v) { g.location = v; },
-  }, "Document");
-  Object.assign(document, ET);
+  };
+  Object.defineProperties(Document.prototype, Object.getOwnPropertyDescriptors(documentMembers));
+  const document = watch({ _l: {} }, "Document");
   Object.setPrototypeOf(document, HTMLDocument.prototype);
   Object.setPrototypeOf(g, Window.prototype);
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
