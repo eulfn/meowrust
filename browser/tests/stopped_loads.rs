@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dpi::PhysicalSize;
 use servo::{
     EventLoopWaker, JSValue, LoadStatus, RenderingContext, Servo, ServoBuilder,
-    SoftwareRenderingContext, WebView, WebViewBuilder,
+    SoftwareRenderingContext, WebViewBuilder,
 };
 use url::Url;
 
