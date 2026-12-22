@@ -3238,8 +3238,8 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, RefreshChain, Shell, bookmark_flash, check_adapter, entry_title, frames_shortfall,
-        page_may_navigate, parse_args, undo_removed,
+        Entry, RefreshChain, Shell, bookmark_flash, entry_title, frames_shortfall,
+        page_may_navigate, parse_args, start_graphics, undo_removed,
     };
     use meow_shell::nav::UrlEntry;
 
