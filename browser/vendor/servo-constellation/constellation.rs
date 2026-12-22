@@ -1356,12 +1356,21 @@ where
 
                 let ctx_id = BrowsingContextId::from(webview_id);
                 // meowrust: a load that waits for its site gives way, as `handle_script_loaded_url_in_iframe_msg` does it for
-                // frames. `load_url` would drop the new one instead, and a silent site held the tab.
-                let superseded = self
+                // frames. `load_url` would drop the new one instead, and a silent site held the tab. Steps that still wait are
+                // older than this address: after it they would throw it away.
+                let (superseded, waiting) = self
                     .webviews
                     .get_mut(&webview_id)
-                    .map(|webview| webview.remove_pending_changes_for_browsing_context_id(ctx_id))
+                    .map(|webview| {
+                        (
+                            webview.remove_pending_changes_for_browsing_context_id(ctx_id),
+                            std::mem::take(&mut webview.session_history_traversal_request_queue),
+                        )
+                    })
                     .unwrap_or_default();
+                for request in &waiting {
+                    self.notify_embedder_of_completed_session_history_traversal_request(request);
+                }
                 let mut taken_over = None;
                 for change in superseded {
                     self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -4689,6 +4698,17 @@ where
                 return Some(traversal_request);
             };
 
+            // meowrust: a typed page is on its way, and the history is already there. The page still on screen has no steps from
+            // here; with `history.back()` in a loop no address opened in its tab any more.
+            if traversal_request.source == HistoryTraversalSource::Script &&
+                webview.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+                        matches!(change.replace, Some(NeedsToReload::Yes(..)))
+                })
+            {
+                return Some(traversal_request);
+            }
+
             match traversal_request.direction {
                 TraversalDirection::Forward(forward) => {
                     let future_length = webview.session_history.future.len();
@@ -4817,8 +4837,11 @@ where
                 .into_iter()
                 .flat_map(|webview| webview.pending_changes.iter())
                 .filter(|change| {
+                    // Not the page that says that this one crashed: the step can lead to one that did too.
+                    let pipeline = self.pipelines.get(&change.new_pipeline_id);
                     change.browsing_context_id == top_level_id &&
-                        matches!(change.replace, Some(NeedsToReload::Yes(..)))
+                        matches!(change.replace, Some(NeedsToReload::Yes(..))) &&
+                        pipeline.is_none_or(|pipeline| pipeline.load_data.crash.is_none())
                 })
                 .map(|change| change.new_pipeline_id)
                 .collect();

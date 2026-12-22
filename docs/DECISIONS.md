@@ -7489,7 +7489,8 @@ How: when a page takes another's place, the old page's own steps are taken out, 
 host and port); for a typed address always. A page that comes back has its steps as before.
 
 An address typed over a slow Back is dropped when Back or Forward is pressed before it came, and Forward to the page still on
-screen leaves that page alone. The history named another page than the one on screen, and the tab could stop taking addresses.
+screen leaves that page alone. Only a press after the address counts: steps that still waited are forgotten when it is typed, and
+those of the page's own script do nothing until it is there, or a page that goes back in a loop could keep its tab for good. The history named another page than the one on screen, and the tab could stop taking addresses.
 
 Not covered: after `location.replace` to another site Back goes to what was before the old page, not to its own earlier steps.
 Within one site the steps still pass on, so Back can show an address the page there was not loaded from.

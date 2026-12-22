@@ -39,7 +39,8 @@ fn spin(servo: &Servo, for_ms: u64, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// A site whose pages `/slow…` answer once, are not kept, and say nothing when they are asked for again; `/late…` takes two
-/// seconds, `/moved` is somewhere else the second time, and `…push`, `/moved` and `/leaves` add a step of their own, `#2`.
+/// seconds, `/moved` is somewhere else the second time, `…push`, `/moved` and `/leaves` add a step of their own, `#2`, and
+/// `/holds` goes back and forward all the time.
 /// With the paths that were asked for.
 fn site_that_falls_silent() -> (Url, Arc<Mutex<Vec<String>>>) {
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -89,6 +90,9 @@ fn site_that_falls_silent() -> (Url, Arc<Mutex<Vec<String>>>) {
                 }
                 if path == "/leaves" {
                     body += &format!("setTimeout(() => location.replace('{elsewhere}'), 1500);");
+                }
+                if path == "/holds" {
+                    body += "setInterval(() => { history.back(); history.forward() }, 100);";
                 }
                 body += "</script>";
                 let length = body.len();
@@ -278,5 +282,28 @@ fn a_silent_site_does_not_hold_its_tab() {
     tab.load(site.join("/f").unwrap());
     let loads = spin(&servo, 10_000, || shows(&tab, "/f"));
     expect(loads, "typed, then Forward, and then another", &tab);
+    // What was pressed before the address does not throw it away, nor does the page that is still on screen.
+    let tab = new_tab();
+    open(&tab, "/slow5", "/slow5");
+    open(&tab, "/b", "/b");
+    tab.go_back(1);
+    assert!(spin(&servo, 10_000, || times("/slow5") == 2));
+    tab.go_back(1);
+    tab.load(site.join("/g").unwrap());
+    let loads = spin(&servo, 5000, || shows(&tab, "/g"));
+    expect(loads, "Back twice, then typed", &tab);
+    spin(&servo, 500, || false);
+    tab.go_back(1);
+    let before = spin(&servo, 3000, || shows(&tab, "/z"));
+    expect(before, "Back twice, then typed, then Back", &tab);
+
+    let tab = new_tab();
+    open(&tab, "/slow6", "/slow6");
+    tab.load(site.join("/holds").unwrap());
+    assert!(spin(&servo, 10_000, || times("/slow6") == 2));
+    spin(&servo, 500, || false);
+    tab.load(site.join("/late3").unwrap());
+    let loads = spin(&servo, 5000, || shows(&tab, "/late3"));
+    expect(loads, "typed over a page that goes back all the time", &tab);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
