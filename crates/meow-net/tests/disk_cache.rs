@@ -136,6 +136,26 @@ fn a_page_from_the_next_run_keeps_its_referrer_policy() {
     }
 }
 
+/// "Continue anyway" on a bad certificate is for this run only, so what it let in must not reach the
+/// next one. In this process: the other tests here set the folder in processes of their own.
+#[test]
+fn a_response_under_an_accepted_certificate_is_not_written() {
+    let dir = TmpDir::new("disk-cache-accepted");
+    meow_net::set_cache_dir(Some(dir.to_path_buf()));
+    let seed = |host: &str| {
+        let url = format!("https://{host}/a.js");
+        meow_net::seed_stale_copy(&url, &url, "\"e\"", b"body");
+    };
+    seed("trusted.test");
+    assert_eq!(files(&dir).len(), 1);
+    // A copy from before the certificate went bad goes too.
+    seed("accepted.test");
+    assert_eq!(files(&dir).len(), 2);
+    meow_net::accept_certificate("accepted.test", 443, &[7; 32]);
+    seed("accepted.test");
+    assert_eq!(files(&dir).len(), 1);
+}
+
 #[test]
 fn a_stale_page_is_confirmed_with_the_server_not_downloaded() {
     let dir = TmpDir::new("disk-cache-stale");
