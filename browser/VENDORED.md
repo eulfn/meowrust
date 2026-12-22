@@ -73,7 +73,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   (D606, `dom/execcommand/execcommands.rs`, `dom/event/inputevent.rs`), the lines of copied text (D607, `dom/selection.rs`,
   `dom/element/element.rs`) and the size of text typed over other text (`dom/execcommand/contenteditable/range.rs`), pages write the clipboard only after a click and never
   read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`), undo in text
-  fields (D603, `dom/html/form_controls/text_input.rs` and `text_control.rs`, `dom/document/editing.rs`). Tests:
+  fields (D603, `dom/html/form_controls/text_input.rs` and `text_control.rs`, `dom/document/editing.rs`),
+  arrow keys, Home and End in editable boxes (D608, `dom/document/cursor.rs`, called from `editing.rs` beside it). Tests:
   `tests/controls.rs`, `tests/headless.rs`.
   Also: the Cache API, in the page's memory (`dom/serviceworker/cache.rs`, `cachestorage.rs`, their files in
   `servo-script-bindings/webidls`, and `codegen/codegen.py` for a method named `match`); inline SVG with `xmlns` or with a later
