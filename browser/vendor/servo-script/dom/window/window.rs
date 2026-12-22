@@ -842,6 +842,14 @@ impl Window {
         }
     }
 
+    /// meowrust: the same icon many times on a page is one picture.
+    pub(crate) fn another_drawing_shows(&self, drawing: &SVGSVGElement, url: &ServoUrl) -> bool {
+        self.drawings
+            .borrow()
+            .iter()
+            .any(|other| **other != *drawing && other.is_drawn_from(url))
+    }
+
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
         no_gc: &NoGC,

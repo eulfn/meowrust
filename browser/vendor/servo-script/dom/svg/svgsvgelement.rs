@@ -280,6 +280,10 @@ impl SVGSVGElement {
         }
     }
 
+    pub(crate) fn is_drawn_from(&self, url: &ServoUrl) -> bool {
+        matches!(&*self.cached_serialized_data_url.borrow(), Some(Ok(own)) if own == url)
+    }
+
     /// meowrust: something in the drawing changed.
     pub(crate) fn content_changed(&self, no_gc: &NoGC) {
         if self.cached_serialized_data_url.borrow().is_some() {
@@ -345,7 +349,9 @@ impl SVGSVGElement {
         owner_window
             .image_cache()
             .evict_rasterized_image(&self.uuid);
-        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
+        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() &&
+            !owner_window.another_drawing_shows(self, url)
+        {
             owner_window.layout_mut().remove_cached_image(url);
             owner_window.image_cache().evict_completed_image(
                 url,

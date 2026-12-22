@@ -188,20 +188,13 @@ fn an_event_stream_that_breaks_off_connects_again() {
     fs::remove_dir_all(&home).unwrap();
 }
 
-/// Discord's page has such a module. The engine waited for it, and the browser stayed without a window.
-#[test]
-fn a_module_that_never_arrives_does_not_hold_the_browser() {
-    let (address, _) = serve(|_| {
-        let page = "<script>WebAssembly.compileStreaming(new Response(new ReadableStream(), \
-             { headers: { 'Content-Type': 'application/wasm' } })).catch(() => {})</script>";
-        response("text/html", page)
-    });
+/// Opens the page, takes its picture and expects the browser to end by itself. Gives the picture's colours at `points`.
+fn ends_with_a_picture(name: &str, address: &str, points: &[(u32, u32)]) -> Vec<[u8; 3]> {
     let home =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("module-{}", std::process::id()));
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
-    let mut command = browser(&home);
     let picture = home.join("page.png");
-    let mut running = command
+    let mut running = browser(&home)
         .args(["-x", "-o"])
         .arg(&picture)
         .arg(address)
@@ -215,9 +208,76 @@ fn a_module_that_never_arrives_does_not_hold_the_browser() {
     }
     let _ = running.kill();
     let _ = running.wait();
-    assert!(picture.exists());
+    assert!(picture.exists(), "no picture after 20 seconds");
     assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+    let shown = image::open(&picture).unwrap().to_rgb8();
     fs::remove_dir_all(&home).unwrap();
+    points
+        .iter()
+        .map(|(x, y)| shown.get_pixel(*x, *y).0)
+        .collect()
+}
+
+/// Discord's page has such a module. The engine waited for it, and the browser stayed without a window.
+#[test]
+fn a_module_that_never_arrives_does_not_hold_the_browser() {
+    let (address, _) = serve(|_| {
+        let page = "<script>WebAssembly.compileStreaming(new Response(new ReadableStream(), \
+             { headers: { 'Content-Type': 'application/wasm' } })).catch(() => {})</script>";
+        response("text/html", page)
+    });
+    ends_with_a_picture("module", &address, &[]);
+}
+
+/// GitHub's page, one time in two: whoever waited for the first picture of an icon was forgotten when the icon changed.
+#[test]
+fn an_icon_that_changes_while_it_is_drawn_does_not_hold_the_page() {
+    let (address, _) = serve(|path| {
+        if path.contains("late") {
+            thread::sleep(Duration::from_millis(1000)); // the page is not done before the last change
+            return response("text/plain", "");
+        }
+        // Slow to draw, so that each change comes too early.
+        let paths = "<path filter='url(#b)' fill='currentColor' d='M0 0h20v20h-20z'/>".repeat(60);
+        let icon = format!(
+            "<svg viewBox='0 0 20 20' width=300 height=300><filter id=b><feGaussianBlur \
+             stdDeviation='.7'/></filter>{paths}</svg>"
+        );
+        let page = format!(
+            "<body style='margin:0;color:#0f0'>{icon}{icon}<img src=late hidden><script>let left = 13;
+             const timer = setInterval(() => {{
+                 document.querySelector('svg').style.color = left % 2 ? '#00f' : '#f00';
+                 if (--left == 0) clearInterval(timer);
+             }}, 40)</script>"
+        );
+        response("text/html", &page)
+    });
+    assert_eq!(
+        ends_with_a_picture("slow-icon", &address, &[(150, 150), (450, 150)]),
+        [[0, 0, 255], [0, 255, 0]]
+    );
+}
+
+/// Icons that look the same share one picture. With the mouse over one of them, all the others were gone.
+#[test]
+fn an_icon_that_changes_leaves_those_that_looked_the_same_alone() {
+    let (address, _) = serve(|path| {
+        if path.contains("late") {
+            thread::sleep(Duration::from_millis(1000));
+            return response("text/plain", "");
+        }
+        let icon = "<svg viewBox='0 0 20 20' width=100 height=100><path fill='currentColor' \
+             d='M0 0h20v20h-20z'/></svg>";
+        let page = format!(
+            "<body style='margin:0;color:#0f0'>{icon}{icon}{icon}<img src=late hidden><script>setTimeout(() => \
+             document.querySelectorAll('svg')[1].style.color = '#f00', 500)</script>"
+        );
+        response("text/html", &page)
+    });
+    assert_eq!(
+        ends_with_a_picture("same-icons", &address, &[(50, 50), (150, 50), (250, 50)]),
+        [[0, 255, 0], [255, 0, 0], [0, 255, 0]]
+    );
 }
 
 /// Runs the browser until `done`, then kills it.

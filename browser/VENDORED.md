@@ -33,6 +33,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   `tests/downloads.rs`.
   Download links use the same file: their marked request, and what does not come over HTTP (`blob:`, `data:`), in
   `fetch/methods.rs`.
+  And `image_cache.rs`: the picture of an inline SVG goes with the last one that shows it, and whoever waits for it is told
+  (`let_go_of_drawing`). Tests: `an_icon_that_changes_...` in `tests/headless.rs`.
 - `servo-script` and `servo-script-bindings` 0.9.0 from crates.io (MPL-2.0; each has a commit "... 0.9.0 as it is on
   crates.io"). Changed, marked `meowrust`: `a.download` and `area.download` exist, and a click on such a link makes a file
   instead of opening it (`dom/html/links/download.rs`). Test: `tests/downloads.rs`. A build of `servo-script` takes about
