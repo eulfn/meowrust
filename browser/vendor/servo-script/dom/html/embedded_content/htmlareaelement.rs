@@ -385,6 +385,10 @@ impl HTMLAreaElementMethods<crate::DomTypeHolder> for HTMLAreaElement {
     // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
     make_setter!(SetTarget, "target");
 
+    // meowrust: https://html.spec.whatwg.org/multipage/#attr-hyperlink-download
+    make_getter!(Download, "download");
+    make_setter!(SetDownload, "download");
+
     // https://html.spec.whatwg.org/multipage/#dom-a-rel
     make_getter!(Rel, "rel");
 

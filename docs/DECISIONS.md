@@ -7030,3 +7030,35 @@ lost, without a question.
 
 Verify: `browser/tests/downloads.rs`; the row by hand with `~/orch/lab/window/site/files.html`.
 Date: 2026-12-22.
+
+## D587: A link marked `download`, and files a page makes itself
+
+Why: "Export" in a web app makes the file in the page and clicks a link `<a download="name" href="blob:...">` that is not even on
+the page. Servo followed it like any other link, so the page was gone and the file with it. The property `a.download` did not
+exist, so the name never arrived either.
+
+How: `servo-script` and `servo-script-bindings` 0.9.0 are now in `browser/vendor`, 13 and 5 MB, each unchanged in a commit of its
+own. Pages get `download` on `<a>` and `<area>`. A click on such a link sends a request of its own, marked with the engine's
+unused `Initiator::Download`, whose answer the page never sees. From there on it is a file as in "Files are saved, and a site
+asks before it sends one by itself": same row, same click rule, same folder.
+
+- Only for the page's own site, `blob:` and `data:`. A link to another site opens as before, as in Chrome: otherwise a page could
+  name another site's page as it likes and have it saved.
+- The name from the link travels in a header of the request that `servo-net` takes off before anything is sent. A name from the
+  site itself goes before it.
+- `blob:` and `data:` do not come over HTTP, so there is a second place at the end of `main_fetch`. There also a blob that the
+  engine cannot show, opened without any link, becomes a file.
+- A download link to nothing (404, no connection) shows in the row that it failed. A link that does nothing at all looks broken.
+- The request counts as a navigation: a page's `connect-src` rule is about what the page may read, and it reads nothing here.
+- A frame with `sandbox` and without `allow-downloads` cannot do it.
+
+Rejected: a script of ours put into every page. It does not see a click on a link outside the page unless it replaces the page's
+own functions, and a page can take it apart.
+
+Cost: a build of `servo-script` takes about 160 seconds, each time one of its files is new. `scripts/browser_gate.sh` therefore
+no longer makes every file new after another checkout's turn, only the crates whose content differs from what was built last.
+
+Not covered: a file without a name in the link is called `download`, without an ending. Letters outside ASCII become `_`.
+
+Verify: `browser/tests/downloads.rs`; by hand with `~/orch/lab/window/site/made.html`.
+Date: 2026-12-22.

@@ -20,6 +20,7 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
+use crate::dom::html::links::download::download_hyperlink;
 use crate::dom::html::links::relations::follow_hyperlink;
 use crate::dom::html::textual::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::links::relations::LinkRelations;
@@ -639,7 +640,10 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
         // or if the user has expressed a preference to download the hyperlink,
         // then download the hyperlink created by element with hyperlinkSuffix set
         // to hyperlinkSuffix and userInvolvement set to userInvolvement.
-        // TODO
+        // meowrust: upstream follows it like any other link.
+        if download_hyperlink(element) {
+            return;
+        }
 
         // Step 7. Otherwise, follow the hyperlink created by element with hyperlinkSuffix
         // set to hyperlinkSuffix and userInvolvement set to userInvolvement.

@@ -51,6 +51,7 @@ use crate::devtools::{DevtoolsBodyBuffer, body_for_devtools};
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::download;
 use crate::fetch::fetch_params::{
     ConsumePreloadedResources, FetchParams, SharedPreloadedResources,
 };
@@ -826,6 +827,9 @@ pub async fn main_fetch(
     if let Some(error) = internal_error {
         response = Response::network_error(error);
     }
+
+    // meowrust: a file that the page made itself, or a download link to nothing.
+    download::begin_rest(request, &mut response, done_chan);
 
     // Step 19. If response is not a network error and any of the following returns blocked
     let mut response_loaded = false;

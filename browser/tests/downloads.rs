@@ -23,6 +23,31 @@ impl EventLoopWaker for NoWaker {
     fn wake(&self) {}
 }
 
+/// Files that a page makes itself. Web apps click a link that is not on the page, and forget its address at once.
+const MADE: &str = "<script>
+function save(href, name) {
+    let link = document.createElement('a');
+    link.href = href;
+    link.download = name;
+    link.click();
+}
+let made = URL.createObjectURL(new Blob(['made here'], { type: 'text/plain' }));
+save(made, 'my notes.txt');
+URL.revokeObjectURL(made);
+save('data:text/plain,short', '../c.txt');
+save('/page', 'page.txt');
+</script>";
+/// The same without a name, and a link to nothing.
+const OPENED: &str = "<a href=/none download=none.txt></a><script>
+document.querySelector('a').click();
+location = URL.createObjectURL(new Blob(['zip'], { type: 'application/zip' }));
+</script>";
+const ELSEWHERE: &str = "<a download=x.txt></a><script>
+let link = document.querySelector('a');
+link.href = `http://localhost:${location.port}/page`;
+link.click();
+</script>";
+
 /// The headers and the body of an answer. `/broken` ends before its length.
 fn answer(path: &str) -> (&'static str, usize, &'static str) {
     match path {
@@ -39,6 +64,10 @@ fn answer(path: &str) -> (&'static str, usize, &'static str) {
             49,
             "<iframe src=/two.zip></iframe><iframe src=/named>",
         ),
+        "/made" => ("Content-Type: text/html", MADE.len(), MADE),
+        "/opened" => ("Content-Type: text/html", OPENED.len(), OPENED),
+        "/elsewhere" => ("Content-Type: text/html", ELSEWHERE.len(), ELSEWHERE),
+        "/leaked" => ("Content-Type: text/html", 6, "leaked"),
         _ => ("Content-Type: text/html", 5, "hello"),
     }
 }
@@ -51,11 +80,19 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
         for stream in site.incoming().flatten() {
             let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
             let first = lines.next().unwrap_or_default();
-            lines.take_while(|line| !line.is_empty()).for_each(drop);
-            let (headers, length, body) = answer(first.split(' ').nth(1).unwrap_or_default());
+            let mut path = first.split(' ').nth(1).unwrap_or_default();
+            // What the page calls the file is not the site's to know.
+            if lines
+                .take_while(|line| !line.is_empty())
+                .any(|line| line.to_lowercase().starts_with("content-disposition"))
+            {
+                path = "/leaked";
+            }
+            let (headers, length, body) = answer(path);
+            let status = if path == "/none" { 404 } else { 200 };
             let _ = write!(
                 &stream,
-                "HTTP/1.1 200 OK\r\n{headers}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                "HTTP/1.1 {status} OK\r\n{headers}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
             );
         }
     });
@@ -139,5 +176,49 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
     spin(10_000, &|| saved() == four);
     spin(500, &|| false);
     assert_eq!(saved(), four);
+
+    // What the page made itself, and a page of the site that the link calls a file.
+    (0..3).for_each(|_| downloads::clicked());
+    let made = address.join("made").unwrap();
+    tab.load(made.clone());
+    let seven = [
+        four[0],
+        four[1],
+        "c.txt: short",
+        "my notes.txt: made here",
+        "page.txt: hello",
+        four[2],
+        four[3],
+    ];
+    spin(10_000, &|| saved() == seven);
+    assert_eq!(saved(), seven);
+    assert!(shows(&made));
+
+    // Without a link too, and what is not there is not saved.
+    (0..2).for_each(|_| downloads::clicked());
+    let opened = address.join("opened").unwrap();
+    tab.load(opened.clone());
+    let eight = [
+        seven[0],
+        seven[1],
+        seven[2],
+        "download: zip",
+        seven[3],
+        seven[4],
+        seven[5],
+        seven[6],
+    ];
+    spin(10_000, &|| saved() == eight);
+    spin(500, &|| false);
+    assert_eq!(saved(), eight);
+    assert!(shows(&opened));
+
+    // A page cannot call another site's page a file: that link opens.
+    downloads::clicked();
+    tab.load(address.join("elsewhere").unwrap());
+    let mut other = page.clone();
+    other.set_host(Some("localhost")).unwrap();
+    assert!(spin(10_000, &|| shows(&other)));
+    assert_eq!(saved(), eight);
     fs::remove_dir_all(&folder).unwrap();
 }
