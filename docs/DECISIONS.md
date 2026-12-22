@@ -5448,6 +5448,7 @@ and `an_http_response_cannot_replace_an_https_secure_cookie` prove nothing else 
 `a_secure_cookie_from_a_plain_http_response_is_ignored` and `https_and_loopback_http_are_secure_channels`
 in `crates/meow-net/src/lib.rs` hold the unit path and the channel table.
 Date: 2026-12-21.
+
 ## D451: A file input asks the user for its files
 
 Why: `<input type=file>` had no picker (ALPHA item 7), so every upload form sent the empty file a
@@ -5514,6 +5515,7 @@ run, its import did not run, the policy case with `data:` did not run, and a `te
 fetch's refusal rather than "not JavaScript") and GREEN after; `crates/meow-js/tests/data_modules.rs`
 stays green.
 Date: 2026-12-21.
+
 ## D443: An innerHTML call stops at the budget
 
 Why: one `innerHTML` (`setHtml`) call ran Blitz's `set_inner_html` to its end inside a single native call,
@@ -5964,6 +5966,8 @@ and `a_second_unknown_header_file_keeps_the_first_backup` were RED first and GRE
 `crates/meow-js/tests/style_declaration.rs::a_trailing_important_with_space_after_it_is_split_before_blitz_parses_it`
 was RED first and GREEN after; the three files stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D530: An insecure page does not see CryptoKey, and a tab drag whose tabs changed drops nothing
 
 Why: a review of the HMAC-key and tab-drag work found two followups. `CryptoKey` was a plain global
@@ -6008,6 +6012,8 @@ was RED first (the save replaced the second file and no `.bak-1` existed) and GR
 window took the slot before `restore`, and the restorer did not exist yet) and GREEN after; those
 files (10 and 32 passed) stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D532: A chosen file is read with a cap, and a cleared value clears its choice
 
 Why: `encode_form` read every chosen file with `std::fs::read`, so a file that grew past
@@ -6028,6 +6034,8 @@ Verify: `crates/meow-shell/tests/file_fields.rs::a_file_that_grew_past_the_cap_i
 RED first (the body carried the whole 64 MiB file) and GREEN after;
 `crates/meow-shell/tests/file_picker.rs::clearing_the_input_drops_the_files_it_would_send` was RED
 first (a reset form still sent `photo.png`) and GREEN after; the rest of both files stay green.
+Date: 2026-12-22.
+
 ## D533: A stored initiator drops its userinfo, and a page's text-style lengths are clamped
 
 Why: a review of the history-initiator and huge-length work found two followups. A history entry kept
@@ -6057,6 +6065,7 @@ RED first (`text-indent: [0.0, 0.0, 3.4028235e38, 19.0]`) and GREEN after, and t
 green; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and the
 `history`, `layout`, `corpus` and `navigation` test files are clean.
 Date: 2026-12-22.
+
 ## D517: Clicked fragment links glide
 
 Why: after D513 a fragment navigation the window routes glided, but a clicked `#fragment` link, and Enter
@@ -6146,6 +6155,7 @@ instant window scroll, a pixel wheel over a box and over the page, two smooth bo
 RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
 `find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
 Date: 2026-12-21.
+
 ## D536: The bookmark undo keeps its record in the window, and only a restore that lands clears it
 
 Why: the rule that a refused restore keeps Ctrl+Shift+B's undo record lived in `Store::restore_removed`,
@@ -6164,6 +6174,8 @@ Verify: `a_refused_undo_keeps_the_record_until_a_restore_lands` and
 first (no helper existed) and GREEN after, with `cargo test --workspace --bin meow-shell undo` (2
 passed); `crates/meow-shell/tests/bookmarks.rs` stays green with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D537: A cookie file from another version is set aside under numbered backups, capped at three
 
 Why: a review of the cookie backup work ("Not covered") found the first unknown-header file was kept
@@ -6184,6 +6196,8 @@ Verify: `crates/meow-net/tests/cookie_persist.rs` — `a_second_other_version_fi
 dotted slots did not exist and nothing was logged past the cap) and GREEN after;
 `a_second_unknown_header_file_keeps_the_first_backup` and `a_current_header_load_creates_no_backup`
 stay green, with `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D538: An `<iframe src>` document is held to the page's `frame-src`
 
 Why: `ScriptPolicy::parse` ignored `frame-src` and a page under `frame-src 'none'` loaded its frame
@@ -6207,6 +6221,7 @@ Verify: `crates/meow-net/tests/it/csp_policy.rs::frame_src_restricts_frames_thro
 'self'`, `frame-src 'self'` and `frame-src 'none'`), `crates/meow-shell/tests/csp.rs::
 frame_src_none_never_requests_the_frames_document` (RED on staging under `frame-src 'none'`) and
 `a_frame_redirect_is_judged_again_on_each_hop`; the `csp` and `it` CSP/provider suites pass unchanged.
+Date: 2026-12-22.
 
 ## D540: A box holds one pending scroll
 
@@ -6226,6 +6241,7 @@ fire no scroll events, and a glide such a box has running is not ended.
 
 Verify: `crates/meow-js/tests/box_scroll_queue.rs` (5 tests, all RED on the old queue: 2000 entries for one
 box, 81 for 80); `box_scroll.rs`, `scroll_events.rs`, `smooth_scroll.rs` and `js_events.rs` stay green.
+Date: 2026-12-22.
 
 ## D541: A form's file parts share one cap, and a text baseline shift is clamped
 
@@ -6271,7 +6287,8 @@ and the returned text are unchanged.
 
 Test first: `crates/meow-shell/tests/selection.rs::selected_text_over_many_inline_boxes_is_not_quadratic`
 was RED first (40 000 inline boxes took 3.3 s against a 1 s bound) and GREEN after (56 ms), the
-selected text equal to the small page's. The rest of `selection.rs` stays green. Date: 2026-12-22.
+selected text equal to the small page's. The rest of `selection.rs` stays green.
+Date: 2026-12-22.
 
 ## D542: Review fixes: the browser's own encoders, a failed module answer, and a damaged database file
 
@@ -6300,6 +6317,7 @@ does not run and names its URL), `indexeddb_disk.rs` (8 tests, including a wrong
 `<file>.bad`) and the `idb_disk` unit tests (2 tests: a deleted damaged file does not block the save,
 a second tab does not overwrite the kept damaged bytes) were RED first and GREEN after, with
 `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
 
 ## D543: A data: script body shares the fetched body budget, and a surface change restarts the failure count
 
@@ -6372,6 +6390,8 @@ Verify: `crates/meow-net/tests/cookie_persist.rs::past_the_backup_cap_no_backup_
 now saves in its child before closing and was RED first (the live file became `# meowrust cookies 2`)
 and GREEN after; `a_backup_named_by_an_older_build_counts_as_a_slot` was RED first (`.bak.1` was
 written beside `.bak-1`) and GREEN after. The rest of the file stays green.
+Date: 2026-12-22.
+
 ## D547: A file input's value takes only the empty string from a script
 
 Why: A page that wrote any non-empty string to an `<input type=file>`'s `value` reached the shell, and
@@ -6393,6 +6413,8 @@ was RED first (`ok,x,x,...` where the throw and the kept path were expected) and
 `crates/meow-shell/tests/file_fields.rs::a_script_write_to_a_chosen_file_input_keeps_the_file`
 was RED first (the submitted part was `filename=""` with no bytes) and GREEN after (the chosen
 `keep.txt` and its bytes). The other tests in both files and in `file_picker.rs` stay green.
+Date: 2026-12-22.
+
 ## D548: The module error names a short specifier and the reason
 
 Why: `PageResolver::resolve` and `PageLoader::load` passed the full specifier or URL to every
@@ -6415,6 +6437,7 @@ Verify: `crates/meow-js/tests/modules.rs` —
 lost the reason) and GREEN after; the whole `modules` test file passes, with `cargo fmt --all --check`
 and `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
 ## D549: a window is its own frames, so a CMP's frame walk ends at the page
 
 Why: the bbc-news row of the newest compatibility survey logged
@@ -6436,7 +6459,9 @@ Verify: `crates/meow-js/tests/window_identity.rs`:
 `a_window_is_its_own_frames_and_a_missing_child_reads_undefined` was RED first (the same
 `cannot read property '__tcfapiLocator' of undefined` error) and GREEN after;
 `a_strict_page_may_assign_frames` passes both ways and guards the replaceable setter; the existing
-`parent`/`top`/`opener`/`length` assertions stay green. Date: 2026-12-22.
+`parent`/`top`/`opener`/`length` assertions stay green.
+Date: 2026-12-22.
+
 ## D551: The crash hunt leaves no case file and crosses the clamp
 
 Why: `run_page` wrote each fuzz case to the pid-named `page_file()` under `CARGO_TARGET_TMPDIR` and
@@ -6461,6 +6486,7 @@ default 12-case run, and `corpus.rs::huge_text_indent_is_clamped`,
 `huge_line_height_is_clamped` pass with `cargo fmt --all --check` and `cargo clippy --workspace
 --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
 ## D553: The document's members live on `Document.prototype`
 
 Why: the document was a plain object whose members were its own properties, so a page that patched
@@ -6489,7 +6515,9 @@ and `document.location` still read. `interfaces` (7 tests), `document_cookie`,
 `document_collections`, `document_metadata`, `document_write`, `document_fragment`, `events`,
 `compat_interfaces`, `compat_globals`, `window_identity`, `prelude_apis`, `wrappers`, `dom`,
 `dom_members`, `history_api` and `js_events` (166 tests) pass, with `cargo fmt --all --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D554: document.URL and document.documentURI follow the current history entry
 
 Why: `history.pushState`/`replaceState`/`popstate` moved `location` but `document.URL` and
@@ -6512,6 +6540,7 @@ GREEN after: they end in `/a/b`, equal `location.href`, return the loaded URL af
 cross-origin test now also checks `document.URL` is unchanged. `history_api`, `document_metadata` and
 `base_url` are clean with `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
 ## D557: A version change waits for the database's other connections
 
 Why: `indexedDB.open(name, higher)` upgraded at once while other connections of the same database
@@ -6538,4 +6567,23 @@ after; `a_lone_open_at_a_higher_version_hears_no_blocked`,
 `closing_inside_versionchange_lets_the_upgrade_run` and `a_blocked_open_leaves_the_tick_running`
 (blocked request stays pending, the next timer tick still runs, the version is still 1) pass, with
 the six existing tests (10 tests in the file), `cargo fmt --all --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
+## D565: The decisions log checks the date line of entries from D500 on
+
+Why: merges keep misplacing the end of an entry. D529 had lost its `Date:` line and ran straight
+into the next heading, and `scripts/decisions_check.sh` only checked headings, numbers and bodies,
+so the gate accepted it.
+
+How: the checker requires every entry from D500 on (older entries predate the rule and stay exempt)
+to end, before the next heading or the end of the file, with a `Date: YYYY-MM-DD.` line and a blank
+line before the next heading, and its report names the offending decision. The entries already in
+the log that broke the rule were given their date line (the date of the commit that added the entry)
+and the missing blank separator. No entry's text changed.
+
+Verify: `scripts/tests/decisions_check_selftest.sh` gained a copy with the first dated entry's
+`Date:` line removed (RED first: accepted) and a copy with its blank separator removed (RED first:
+accepted), both refused naming that entry and GREEN after; the tree's own log passes with the new
+rule.
+Date: 2026-12-22.

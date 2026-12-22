@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Proves scripts/decisions_check.sh refuses the merge damage it exists for: two headings over one
-# entry, two entries sharing a number, and a numbered heading with no body. Each case is planted in a
-# scratch copy under $TMPDIR; docs/DECISIONS.md itself is only read.
+# entry, two entries sharing a number, a numbered heading with no body, and a dated entry with no
+# `Date:` line or no blank line before the next heading. Each case is planted in a scratch copy
+# under $TMPDIR; docs/DECISIONS.md itself is only read.
 set -uo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -66,6 +67,49 @@ refused "an unnumbered heading is refused" "$TMP/unnumbered.md" "is not .## D"
 awk '!done && /^## D[0-9]+: / { print ""; print "## D9999: a planted heading with no body"; print ""; print; done = 1; next } { print }' \
   "$DOC" >"$TMP/no-body.md"
 refused "a heading with no body is refused" "$TMP/no-body.md" "carries no body"
+
+# The first entry from the dated range (D500 on), used by the two date-line cases below.
+FIRST=$(awk '
+  /^## D[0-9]+: / {
+    num = $2
+    sub(/^D/, "", num)
+    sub(/:.*/, "", num)
+    if (num + 0 >= 500) { print num; exit }
+  }
+' "$DOC")
+
+# A dated entry whose Date line a merge dropped.
+awk -v want="$FIRST" '
+  { line[NR] = $0 }
+  END {
+    for (i = 1; i <= NR; i++) if (line[i] ~ /^## D[0-9]+: /) { h[++n] = i; num[n] = line[i] }
+    for (k = 1; k <= n; k++) {
+      s = num[k]; sub(/^## D/, "", s); sub(/:.*/, "", s)
+      if (s == want) {
+        j = (k < n) ? h[k + 1] - 1 : NR
+        while (j > h[k] && line[j] == "") j--
+        drop = j
+        break
+      }
+    }
+    for (i = 1; i <= NR; i++) if (i != drop) print line[i]
+  }
+' "$DOC" >"$TMP/no-date.md"
+refused "a dated entry with no Date line is refused" "$TMP/no-date.md" "D$FIRST.*Date"
+
+# A dated entry whose blank separator before the next heading a merge ate.
+awk -v want="$FIRST" '
+  { line[NR] = $0 }
+  END {
+    for (i = 1; i <= NR; i++) if (line[i] ~ /^## D[0-9]+: /) { h[++n] = i; num[n] = line[i] }
+    for (k = 1; k <= n; k++) {
+      s = num[k]; sub(/^## D/, "", s); sub(/:.*/, "", s)
+      if (s == want) { drop = (k < n) ? h[k + 1] - 1 : 0; break }
+    }
+    for (i = 1; i <= NR; i++) if (i != drop) print line[i]
+  }
+' "$DOC" >"$TMP/no-blank.md"
+refused "a dated entry with no blank line before the next heading is refused" "$TMP/no-blank.md" "D$FIRST.*blank"
 
 if [ "$failed" -ne 0 ]; then
   echo "decisions_check_selftest: FAIL $checks checks"
