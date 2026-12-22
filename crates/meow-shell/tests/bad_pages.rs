@@ -60,14 +60,21 @@ fn hostile_pages_do_not_panic_or_hang() {
     text.push_str("</p></body></html>");
     survive("text_3mb", text);
 
-    // One repeated name keeps the case about the attribute count, not about interning 100k
-    // distinct names (which is quadratic in the debug build and takes ~46 s).
-    let mut attrs = String::from("<html><body><div");
-    for _ in 0..100_000 {
-        attrs.push_str(" data-x=\"v\"");
-    }
-    attrs.push_str(">x</div></body></html>");
-    survive("many_attributes", attrs);
+    // The parser compares every attribute with all earlier ones of its tag, an end tag's too, and a
+    // repeated `<html>` is merged into the first one's attributes: each is quadratic when the names differ.
+    let names: String = (0..400_000).map(|n| format!(" a{n}=v")).collect();
+    survive("many_attributes", format!("<body><div{names}>x</div>"));
+    survive(
+        "many_end_tag_attributes",
+        format!("<body><div>x</div{names}>"),
+    );
+    let roots: String = (0..8_000)
+        .map(|tag| {
+            let own: String = (0..50).map(|n| format!(" a{tag}-{n}")).collect();
+            format!("<html{own}>")
+        })
+        .collect();
+    survive("many_html_tags", roots);
 
     survive(
         "missing_image",
