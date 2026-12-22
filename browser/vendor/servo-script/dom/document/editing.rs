@@ -394,8 +394,11 @@ impl Document {
         // This function does not do any checks for whether or not we are actually inside an
         // editing host, since those checks are performed by exec_command_for_command_id either way.
         let (command, argument) = match editing_action {
+            // meowrust
+            EditingAction::MoveCursor(direction, motion, select) => {
+                return self.move_cursor(cx, *direction, *motion, *select);
+            },
             // TODO: composition should be supported once editing hosts have selection support
-            EditingAction::MoveCursor(..) |
             EditingAction::StartComposition |
             EditingAction::EndComposition(..) => return false,
             EditingAction::SelectAll | EditingAction::Clipboard(_) => {
@@ -654,7 +657,7 @@ impl EditingContext {
     }
 
     /// meowrust: the box a page made editable that the cursor is in.
-    fn editing_host(document: &Document, cx: &mut JSContext) -> Option<DomRoot<Node>> {
+    pub(crate) fn editing_host(document: &Document, cx: &mut JSContext) -> Option<DomRoot<Node>> {
         if !servo_config::pref!(dom_exec_command_enabled) {
             return None;
         }
