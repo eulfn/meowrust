@@ -112,6 +112,8 @@ impl GStreamerRegistryScanner {
                 self.supported_codecs.insert("vp9");
                 self.supported_codecs.insert("x-vp9");
                 self.supported_codecs.insert("vp9.0");
+                // meowrust: the full name, for 8 bits a colour.
+                self.supported_codecs.insert("vp09.00.*");
             }
 
             if is_opus_supported {

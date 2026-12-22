@@ -8307,8 +8307,6 @@ dependencies = [
 [[package]]
 name = "servo-media-player"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a645a44f425f52dd413b03bb051f373fe31da5b66f51af215a4bfa071ddfa2f"
 dependencies = [
  "malloc_size_of_derive",
  "serde",

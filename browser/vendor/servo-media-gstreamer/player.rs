@@ -23,6 +23,7 @@ use servo_media::MediaInstanceError;
 use servo_media_player::audio::AudioRenderer;
 use servo_media_player::context::PlayerGLContext;
 use servo_media_player::metadata::Metadata;
+use servo_media_player::source_buffer::SourceBuffer;
 use servo_media_player::video::VideoFrameRenderer;
 use servo_media_player::{
     PlaybackState, Player, PlayerError, PlayerEvent, SeekLock, SeekLockMsg, StreamType,
@@ -31,6 +32,7 @@ use servo_media_streams::registry::{MediaStreamId, get_stream};
 use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
 
 use super::BACKEND_BASE_TIME;
+use crate::media_source::{MediaSource, ServoMediaSourceSrc, register_servo_media_source_src};
 use crate::media_stream::GStreamerMediaStream;
 use crate::media_stream_source::{ServoMediaStreamSrc, register_servo_media_stream_src};
 use crate::render::GStreamerRender;
@@ -122,6 +124,7 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
 enum PlayerSource {
     Seekable(ServoSrc),
     Stream(ServoMediaStreamSrc),
+    MediaSource,
 }
 
 impl MallocSizeOf for PlayerSource {
@@ -161,6 +164,9 @@ struct PlayerInner {
     enough_data: Arc<AtomicBool>,
     /// To allow teardown to free seek_data that is waiting for the script thread.
     seek_lock: Option<SeekLock>,
+    /// meowrust: what the page hands over, for `StreamType::MediaSource`.
+    #[ignore_malloc_size_of = "External Type"]
+    media_source: MediaSource,
 }
 
 impl PlayerInner {
@@ -201,7 +207,7 @@ impl PlayerInner {
     }
 
     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
 
@@ -242,6 +248,7 @@ impl PlayerInner {
         self.can_resume.set(false);
         self.last_metadata = None;
         self.source = None;
+        self.media_source.close();
         Ok(())
     }
 
@@ -281,10 +288,13 @@ impl PlayerInner {
     }
 
     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
-        if let Some(ref metadata) = self.last_metadata &&
+        let position = gstreamer::ClockTime::from_nseconds((time * 1_000_000_000.) as u64);
+        if self.stream_type == StreamType::MediaSource {
+            self.media_source.seek(time);
+        } else if let Some(ref metadata) = self.last_metadata &&
             let Some(ref duration) = metadata.duration &&
             duration < &time::Duration::new(time as u64, 0)
         {
@@ -292,9 +302,7 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        let time = time * 1_000_000_000.;
-        self.player
-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+        self.player.seek(position);
         Ok(())
     }
 
@@ -484,6 +492,9 @@ pub struct GStreamerPlayer {
     /// Whether to enable download buffering. This is only enabled heuristically for some media,
     /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
     download_buffering_enabled: AtomicBool,
+    /// meowrust: what the page hands over, for `StreamType::MediaSource`.
+    #[ignore_malloc_size_of = "External Type"]
+    media_source: MediaSource,
 }
 
 /// downloadbuffer keeps the download in the user cache directory and it will
@@ -534,6 +545,7 @@ impl GStreamerPlayer {
             stream_type,
             render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
             download_buffering_enabled: AtomicBool::new(false),
+            media_source: MediaSource::default(),
         }
     }
 
@@ -562,6 +574,7 @@ impl GStreamerPlayer {
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android") &&
             self.download_buffering_enabled.load(Ordering::Relaxed) &&
+            self.stream_type != StreamType::MediaSource &&
             ensure_download_directory()
         {
             // Set player to perform progressive downloading. This will make the
@@ -683,6 +696,12 @@ impl GStreamerPlayer {
                 })?;
                 "servosrc://".to_value()
             },
+            StreamType::MediaSource => {
+                register_servo_media_source_src().map_err(|error| {
+                    PlayerError::Backend(format!("servomediasourcesrc registration error: {error:?}"))
+                })?;
+                "servomediasource://".to_value()
+            },
         };
         player.set_property("uri", &uri);
 
@@ -710,15 +729,24 @@ impl GStreamerPlayer {
             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
+            media_source: self.media_source.clone(),
         })));
 
         let inner = self.inner.borrow();
         let inner = inner.as_ref().unwrap();
         let observer = self.observer.clone();
         // Handle `end-of-stream` signal.
-        signal_adapter.connect_end_of_stream(move |_| {
-            let _ = notify!(observer, PlayerEvent::EndOfStream);
-        });
+        // meowrust: GstPlay does not hear of the end. A page pauses what has ended, and GstPlay would then go back to the
+        // first picture, and take the end of that seek for the end of the page's next one.
+        if let Some(bus) = inner.lock().unwrap().player.pipeline().bus() {
+            bus.set_sync_handler(move |_, message| {
+                if !matches!(message.view(), gstreamer::MessageView::Eos(_)) {
+                    return gstreamer::BusSyncReply::Pass;
+                }
+                let _ = notify!(observer, PlayerEvent::EndOfStream);
+                gstreamer::BusSyncReply::Drop
+            });
+        }
 
         let observer = self.observer.clone();
         // Handle `error` signal
@@ -808,6 +836,10 @@ impl GStreamerPlayer {
                 "Metadata updated: {:?}",
                 metadata
             );
+            // meowrust: the page's `MediaSource` says how long it is, and its first bytes how large.
+            if inner.stream_type == StreamType::MediaSource {
+                return;
+            }
             let _ = notify!(observer, PlayerEvent::MetadataUpdated(metadata));
 
             // We need to check this here because there is no guarantee that
@@ -844,7 +876,8 @@ impl GStreamerPlayer {
                 return;
             };
             let mut inner = inner_clone.lock().unwrap();
-            if let Some(ref mut metadata) = inner.last_metadata &&
+            if inner.stream_type != StreamType::MediaSource &&
+                let Some(ref mut metadata) = inner.last_metadata &&
                 metadata.duration != duration
             {
                 metadata.duration = duration;
@@ -1005,6 +1038,23 @@ impl GStreamerPlayer {
                         });
                         PlayerSource::Stream(media_stream_src)
                     },
+                    StreamType::MediaSource => {
+                        let source = source
+                            .dynamic_cast::<ServoMediaSourceSrc>()
+                            .expect("Source element is expected to be a ServoMediaSourceSrc!");
+                        let observer = observer.clone();
+                        let tell = move |is_dry| {
+                            let event = if is_dry { PlayerEvent::NeedData } else { PlayerEvent::EnoughData };
+                            let _ = notify!(observer, event);
+                        };
+                        let pipeline = inner.player.pipeline();
+                        inner.media_source.attach(&source, &pipeline, tell);
+                        let sender_clone = sender.clone();
+                        is_ready_clone.call_once(|| {
+                            let _ = notify!(sender_clone, Ok(()));
+                        });
+                        PlayerSource::MediaSource
+                    },
                 };
 
                 inner.set_src(source);
@@ -1107,6 +1157,26 @@ impl Player for GStreamerPlayer {
             .store(enable, Ordering::Relaxed);
         self.setup()?;
         Ok(())
+    }
+
+    fn add_source_buffer(&self, mime: &str) -> Option<Arc<dyn SourceBuffer>> {
+        self.setup().ok()?;
+        Some(Arc::new(self.media_source.add_buffer(mime)?))
+    }
+
+    fn set_source_duration(&self, duration: f64) {
+        self.media_source.set_duration(duration);
+    }
+
+    fn set_source_ended(&self, ended: bool) {
+        if self.media_source.set_ended(ended) &&
+            let Some(inner) = self.inner.borrow().as_ref()
+        {
+            let mut inner = inner.lock().unwrap();
+            if let Some(position) = inner.player.position() {
+                let _ = inner.seek(position.seconds_f64());
+            }
+        }
     }
 
     fn render_use_gl(&self) -> bool {

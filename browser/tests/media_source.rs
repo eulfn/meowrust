@@ -1,0 +1,255 @@
+//! Video that the page hands over itself (`MediaSource`), as YouTube does: the picture and the sound in two buffers.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use std::{env, fs, process, thread};
+
+use dpi::PhysicalSize;
+use servo::{
+    EventLoopWaker, JSValue, LoadStatus, RenderingContext, ServoBuilder, SoftwareRenderingContext,
+    WebViewBuilder,
+};
+use url::Url;
+
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(NoWaker)
+    }
+
+    fn wake(&self) {}
+}
+
+/// Each clip is 6 seconds, with a piece a second. The page cuts them, as a server would.
+const SCRIPT: &str = "
+const video = document.querySelector('video'), log = [], times = [];
+for (const name of ['waiting', 'playing', 'canplay', 'seeked', 'ended', 'error', 'pause'])
+    video.addEventListener(name, () => { log.push(name); times.push(`${name} at ${video.currentTime.toFixed(2)} state ${video.readyState} have ${ranges(video)}`); });
+// `currentTime` moves every half second only: this is where the video is while it plays.
+let told = [0, 0];
+video.addEventListener('timeupdate', () => told = [video.currentTime, performance.now()]);
+const now = () => told[0] + (performance.now() - told[1]) / 1000;
+const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
+const pieces = (data, webm) => {
+    const mark = webm ? [0x1f, 0x43, 0xb6, 0x75] : [0x6d, 0x6f, 0x6f, 0x66], at = [];
+    for (let i = 0; i < data.length; i++)
+        if (mark.every((byte, n) => data[i + n] === byte)) at.push(webm ? i : i - 4);
+    return [data.slice(0, at[0]), ...at.map((from, n) => data.slice(from, at[n + 1]))];
+};
+const heard = (target, name) => new Promise(done => target.addEventListener(name, done, { once: true }));
+const until = async (what, test) => {
+    const start = performance.now();
+    while (!test()) {
+        if (performance.now() - start > 6000)
+            throw `${what}: time ${video.currentTime}, state ${video.readyState}, seeking ${video.seeking}, ${log}`;
+        await new Promise(done => setTimeout(done, 20));
+    }
+};
+const add = async (buffer, ...parts) => {
+    for (const part of parts) { buffer.appendBuffer(part); await heard(buffer, 'updateend'); }
+};
+const ranges = ({ buffered }) =>
+    Array.from({ length: buffered.length }, (_, i) => `${Math.round(buffered.start(i))}-${Math.round(buffered.end(i))}`).join();
+const is = (what, got, wanted) => { if (got !== wanted) throw `${what}: ${got}, not ${wanted}`; };
+const fails = (what, name, work) => {
+    try { work(); } catch (error) { return is(what, error.name, name); }
+    throw `${what}: no error`;
+};
+const near = (what, got, wanted) => { if (Math.abs(got - wanted) > 0.3) throw `${what}: ${got}, not ${wanted}`; };
+
+const pause = ms => new Promise(done => setTimeout(done, ms));
+// After the end, and it does not start by itself.
+const goes_back = async (to) => {
+    log.length = 0;
+    video.currentTime = to;
+    await until('goes back', () => log.includes('seeked'));
+    await pause(700);
+    near('stays there', video.currentTime, to);
+};
+// One that the browser fetches itself.
+const plain = async () => {
+    log.length = 0;
+    video.src = FILE;
+    await until('can be sought', () => video.seekable.length && video.readyState > 2);
+    video.currentTime = 5;
+    await video.play();
+    await until('a plain one ends', () => log.includes('ended'));
+    await pause(300);
+    near('a plain one at its end', video.currentTime, 6);
+    await goes_back(2);
+};
+const play = async (webm) => {
+    const kind = webm ? 'webm' : 'mp4', codecs = webm ? ['vp9', 'opus'] : ['avc1.42c00a', 'mp4a.40.2'];
+    const [picture, sound] = [pieces(bytes(CLIPS[`video.${kind}`]), webm), pieces(bytes(CLIPS[`audio.${kind}`]), webm)];
+    const source = new MediaSource(), url = URL.createObjectURL(source);
+    log.length = 0;
+    is('state', source.readyState, 'closed');
+    fails('too early', 'InvalidStateError', () => source.addSourceBuffer(`video/${kind}; codecs=\"${codecs[0]}\"`));
+    video.src = url;
+    await heard(source, 'sourceopen');
+    URL.revokeObjectURL(url);
+    fails('unknown', 'NotSupportedError', () => source.addSourceBuffer('video/mp4; codecs=\"nothing\"'));
+    const one = source.addSourceBuffer(`video/${kind}; codecs=\"${codecs[0]}\"`);
+    const two = source.addSourceBuffer(`audio/${kind}; codecs=\"${codecs[1]}\"`);
+    is('buffers', source.sourceBuffers.length, 2);
+
+    // The first bytes alone tell how large it is.
+    source.duration = 6;
+    one.appendBuffer(picture[0]);
+    is('updating', one.updating, true);
+    fails('busy', 'InvalidStateError', () => one.appendBuffer(picture[0]));
+    await heard(one, 'updateend');
+    is('without sound', video.readyState, 0);
+    const known = heard(video, 'loadedmetadata');
+    await add(two, sound[0]);
+    await known;
+    is('size', `${video.videoWidth}x${video.videoHeight}`, '160x90');
+    is('duration', video.duration, 6);
+    is('active', source.activeSourceBuffers.length, 2);
+    is('state with nothing to show', video.readyState, 1);
+
+    // It plays up to the end of what is there, waits, and goes on by itself.
+    video.play();
+    await add(one, ...picture.slice(1, 3));
+    await add(two, ...sound.slice(1));
+    is('there', ranges(video), '0-2');
+    await until('plays', () => video.currentTime > 0.4);
+    log.length = 0; // `play()` with nothing there was a wait too
+    video.play();
+    await until('goes on when it is told to play again', () => video.currentTime > 0.9);
+    await until('runs dry', () => log.includes('waiting'));
+    if (video.currentTime > 2.2 || video.readyState > 2) throw `ran on: ${video.currentTime} ${video.readyState}`;
+    await add(one, picture[3]);
+    await until('goes on', () => video.currentTime > 2.4);
+
+    // A seek to where nothing is yet, and the player has no next picture either.
+    log.length = 0;
+    await until('runs dry again', () => log.includes('waiting'));
+    log.length = 0;
+    video.currentTime = 4.5;
+    is('seeking', video.seeking, true);
+    await until('has nothing there', () => video.readyState === 1);
+    await add(one, picture[5]);
+    await until('arrives', () => log.includes('seeked'));
+    near('time', video.currentTime, 4.5);
+    is('two parts', ranges(one), '0-3,4-5');
+    await add(one, picture[4], picture[6]);
+
+    // Another quality in the middle, and a part taken away.
+    if (webm) {
+        const larger = pieces(bytes(CLIPS['larger.webm']), true);
+        // First the data: what the player has read ahead already stays as it was, up to the next key frame.
+        await add(one, larger[0], ...larger.slice(5));
+        video.currentTime = 3;
+        await until('has the old size', () => !video.seeking && video.videoWidth === 160);
+        await until('has the other size', () => video.videoWidth === 320);
+        near('the other size', now(), 4);
+    }
+    one.remove(0, 2);
+    await heard(one, 'updateend');
+    is('taken away', ranges(one), '2-6');
+
+    source.endOfStream();
+    near('the end is known', video.duration, 6);
+    await until('ends', () => log.includes('ended'));
+    await pause(300);
+    is('time at the end', video.currentTime, video.duration);
+
+    // Back again, although it has ended.
+    await goes_back(3);
+    await video.play();
+    await until('plays again', () => video.currentTime > 3.3 && video.currentTime < 5);
+    is('errors', video.error, null);
+    video.removeAttribute('src');
+    video.load();
+    is('closed', source.readyState, 'closed');
+    is('gone', source.sourceBuffers.length, 0);
+};
+let result = '';
+(async () => { await play(true); await play(false); await plain(); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
+";
+
+#[test]
+fn a_page_hands_over_picture_and_sound_in_two_buffers() {
+    let clips = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/media");
+    let file = Url::from_file_path(clips.join("video.webm")).unwrap();
+    let clips: Vec<String> = [
+        "video.webm",
+        "audio.webm",
+        "larger.webm",
+        "video.mp4",
+        "audio.mp4",
+    ]
+    .iter()
+    .map(|name| {
+        format!(
+            "'{name}': '{}'",
+            base64(&fs::read(clips.join(name)).unwrap())
+        )
+    })
+    .collect();
+    let page = env::temp_dir().join(format!("meowrust-media-{}.html", process::id()));
+    let html = format!(
+        "<!doctype html><video muted></video><script>const FILE = '{file}', CLIPS = {{ {} }};{SCRIPT}</script>",
+        clips.join(",")
+    );
+    fs::write(&page, html).unwrap();
+    meowrust::init_crypto();
+    let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(400, 300)).unwrap());
+    context.make_current().unwrap();
+    let servo = ServoBuilder::default()
+        .event_loop_waker(Box::new(NoWaker))
+        .build();
+    let spin = |for_ms: u64, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(for_ms) && !done() {
+            servo.spin_event_loop();
+            thread::sleep(Duration::from_millis(1));
+        }
+        done()
+    };
+    let tab = WebViewBuilder::new(&servo, context.clone())
+        .url(Url::from_file_path(&page).unwrap())
+        .build();
+    assert!(spin(10_000, &|| tab.load_status() == LoadStatus::Complete));
+    let ask = |script: &str| {
+        let answer = Rc::new(RefCell::new(None));
+        let read = answer.clone();
+        tab.evaluate_javascript(script, move |value| *read.borrow_mut() = Some(value));
+        spin(3000, &|| answer.borrow().is_some());
+        match answer.take() {
+            Some(Ok(JSValue::String(text))) => text,
+            other => format!("{other:?}"),
+        }
+    };
+    let mut result = String::new();
+    for _ in 0..240 {
+        tab.paint();
+        spin(250, &|| false);
+        result = ask("result");
+        if !result.is_empty() {
+            break;
+        }
+    }
+    let _ = fs::remove_file(&page);
+    assert_eq!(result, "fine", "{}", ask("times.join('; ')"));
+}
+
+fn base64(data: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in data.chunks(3) {
+        let bits = three
+            .iter()
+            .fold(0u32, |bits, byte| bits << 8 | u32::from(*byte))
+            << (8 * (3 - three.len()));
+        for n in 0..4 {
+            let letter = LETTERS[(bits >> (18 - 6 * n)) as usize & 63] as char;
+            text.push(if n <= three.len() { letter } else { '=' });
+        }
+    }
+    text
+}

@@ -21,6 +21,11 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   properties. Those belong to the sound server, which remembers them for the whole program, and upstream never sets a
   value it takes for the default: after one muted video every later one was silent. Check: `sound.py` in the
   orchestrator's lab, since it needs a sound server.
+  Also `media_source.rs`, all ours: what a page hands over with `MediaSource` is cut into frames here and given to the player
+  by time (D593). And a video stays at its end: `GstPlay` goes back to the first picture when it is paused there, and pages
+  do that. Test: `tests/media_source.rs`.
+- `servo-media-player` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-media-player 0.9.0 as it is on crates.io").
+  Changed: `source_buffer.rs` and three methods of `Player`, the calls between a page's `MediaSource` and the player.
 - `servo-net` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-net 0.9.0 as it is on crates.io"). Changed, each place
   marked `meowrust:`: a body that breaks off is an error and is not kept. Upstream takes what arrived for the whole file:
   half a script ran, `onload` fired, `fetch()` gave the half, and it could come back from the cache. A body without a
@@ -51,3 +56,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   change, and with the page's colours (the same two files, and the list `drawings` in `dom/window/window.rs`; after servo PR
   50891) (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
   (`runtime/script_runtime.rs`). Tests: the same two files.
+  Also: `MediaSource`, `SourceBuffer` and `SourceBufferList` (`dom/media/mediasource.rs`, `sourcebuffer.rs`,
+  `sourcebufferlist.rs`, their files in `servo-script-bindings/webidls`), after servo PR 47269, with the calls in
+  `dom/html/embedded_content/htmlmediaelement.rs`, `dom/url/url.rs`, `dom/globalscope/globalscope.rs` and `dom/timeranges.rs`. In
+  `htmlmediaelement.rs` two faults of upstream as well: `play()` on a video that plays paused it, and `waiting` was only sent
+  after an error. Test: `tests/media_source.rs`.

@@ -124,6 +124,35 @@ impl TimeRangesContainer {
 
         Ok(())
     }
+
+    /// meowrust: where both have something.
+    pub(crate) fn intersection(&self, other: &TimeRangesContainer) -> TimeRangesContainer {
+        let mut both = TimeRangesContainer::default();
+        for a in &self.ranges {
+            for b in &other.ranges {
+                let (start, end) = (a.start.max(b.start), a.end.min(b.end));
+                if start < end {
+                    both.ranges.push(TimeRange { start, end });
+                }
+            }
+        }
+        both
+    }
+
+    /// meowrust: from the first start to the last end.
+    pub(crate) fn bounds(&self) -> Option<(f64, f64)> {
+        Some((self.ranges.first()?.start, self.ranges.last()?.end))
+    }
+
+    /// meowrust: until when it goes on without a hole from there.
+    pub(crate) fn end_from(&self, time: f64) -> Option<f64> {
+        // The first frame is often a little after 0, and times are rounded.
+        let near = if time < 0.5 { 0.5 } else { 0.1 };
+        let mut ranges = self.ranges.iter();
+        ranges
+            .find(|range| range.start <= time + near && range.end > time)
+            .map(|range| range.end)
+    }
 }
 
 #[dom_struct]
