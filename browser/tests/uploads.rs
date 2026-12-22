@@ -241,8 +241,12 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     tab.load(page.join("/around").unwrap());
     let button = "String(!!window.frames[0]?.document.querySelector('input'))";
     assert!(spin(10_000, &|| ask(button) == "true"));
-    choose(Some(&file));
-    assert_eq!(ask("String(frames[0].chosen?.size)"), "100000");
+    // The frame takes clicks only once it has been drawn.
+    let is_chosen = || {
+        choose(Some(&file));
+        ask("String(frames[0].chosen?.size)") == "100000"
+    };
+    assert!(spin(10_000, &is_chosen), "no file chosen in the frame");
     ask("send(); ''");
     spin(10_000, &|| !ask("end").is_empty());
     assert_eq!(ask("end"), "failed", "the frame of the file stopped");
