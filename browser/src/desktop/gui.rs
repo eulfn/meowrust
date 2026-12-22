@@ -25,8 +25,8 @@ use dpi::PhysicalSize;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel, Response, Vec2,
-    WidgetInfo, WidgetType,
+    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel,
+    Response, Vec2, WidgetInfo, WidgetType,
 };
 #[cfg(any(
     target_os = "windows",
