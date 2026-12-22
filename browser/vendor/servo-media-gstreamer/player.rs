@@ -610,6 +610,13 @@ impl GStreamerPlayer {
                 ));
             };
             pipeline.set_property_from_value("flags", &flags);
+            // meowrust: the file goes from its folder as soon as it is open, which the player does not mind on Unix. After a crash
+            // the whole video stayed there.
+            pipeline.connect_deep_notify(Some("temp-location"), |_, element, _| {
+                if let Some(path) = element.property::<Option<String>>("temp-location") {
+                    let _ = std::fs::remove_file(path);
+                }
+            });
         }
 
         // Set max size for the player buffer.

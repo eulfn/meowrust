@@ -79,13 +79,15 @@ const known = async () => {
     for (const one of all) { one.removeAttribute('src'); one.load(); }
     is('at loadedmetadata', [...new Set(got)].join(), 'length true jumps true');
 };
-// In Ogg a jump lands where a page of the file begins, two seconds long here, and is over all the same.
-const arrives = async () => {
+// In Ogg a jump lands where a page of the file begins, two seconds long here, and is over all the same. In an MP4 in pieces it
+// is an error, unless the player keeps the file.
+const arrives = async (file, to) => {
     log.length = 0;
-    video.src = FILE.replace('video.webm', 'sound.ogg');
-    await until('sound can be sought', () => video.seekable.length && video.readyState > 2);
-    video.currentTime = 1;
-    await until('the jump is over', () => log.includes('seeked') && !video.seeking);
+    video.src = FILE.replace('video.webm', file);
+    await until(`${file} can be sought`, () => video.seekable.length && video.readyState > 2);
+    video.currentTime = to;
+    await until(`the jump in ${file} is over`, () => log.includes('seeked') && !video.seeking);
+    is(`an error in ${file}`, video.error, null);
 };
 // One that the browser fetches itself.
 const plain = async () => {
@@ -193,7 +195,7 @@ const play = async (webm) => {
     is('gone', source.sourceBuffers.length, 0);
 };
 let result = '';
-(async () => { await play(true); await play(false); await arrives(); await plain(); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
+(async () => { await play(true); await play(false); await arrives('sound.ogg', 1); await plain(); await arrives('video.mp4', 4); })().then(() => result = 'fine', error => result = `${error} ${error?.stack ?? ''}`);
 ";
 
 #[test]
@@ -259,6 +261,25 @@ fn a_page_hands_over_picture_and_sound_in_two_buffers() {
         }
     }
     let _ = fs::remove_file(&page);
+    if cfg!(target_os = "linux") && result == "fine" {
+        // The last video is still open, and its file has no name any more: a crash leaves nothing behind.
+        let cache = env::var("XDG_CACHE_HOME").map_or_else(
+            |_| Path::new(&env::var("HOME").unwrap()).join(".cache"),
+            Into::into,
+        );
+        let open: Vec<_> = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|file| fs::read_link(file.ok()?.path()).ok())
+            .filter(|path| path.parent() == Some(&cache))
+            .collect();
+        if open.is_empty()
+            || open
+                .iter()
+                .any(|path| !path.to_string_lossy().ends_with(" (deleted)"))
+        {
+            result = format!("files in the cache folder: {open:?}");
+        }
+    }
     if result != "fine" {
         // Not a panic: with a frozen page the engine would never let go, and the test never end.
         let _ = writeln!(std::io::stderr(), "{result}; {}", ask("times.join('; ')"));
