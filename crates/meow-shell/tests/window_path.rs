@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+mod common;
+
 /// The real binary, built by cargo for this integration test.
 const BIN: &str = env!("CARGO_BIN_EXE_meow-shell");
 
@@ -209,6 +211,10 @@ fn run_shell(args: &[&str], env: &[(&str, &str)], deadline: Duration, dir: &Path
         .env_remove("XDG_SESSION_TYPE")
         .env_remove("WGPU_BACKEND")
         .env_remove("WGPU_ADAPTER_NAME")
+        .env_remove("VK_LOADER_DRIVERS_SELECT")
+        .env_remove("VK_LOADER_DRIVERS_DISABLE")
+        .env_remove("VK_DRIVER_FILES")
+        .env_remove("VK_ICD_FILENAMES")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
@@ -306,6 +312,74 @@ fn the_window_opens_under_a_private_compositor_and_renders_two_frames() {
         began.elapsed() < OVERALL_DEADLINE,
         "asserted the whole run returned within {OVERALL_DEADLINE:?}, took {:?}",
         began.elapsed()
+    );
+}
+
+/// An X server the GPU cannot present to (no DRI3: Xvfb here, VNC, `ssh -X`) still gets a window, drawn by
+/// the software renderer. With the GPU's driver loaded alone there was nothing that could draw in it.
+#[test]
+fn the_window_opens_on_an_x_server_the_gpu_cannot_present_to() {
+    let dir = common::TmpDir::new("x11-window");
+    let number = dir.join("display");
+    // The shell passes Xvfb a file to write its display number to; `exec` keeps the pid ours to kill.
+    let Ok(mut server) = Command::new("sh")
+        .args([
+            "-c",
+            "command -v Xvfb >/dev/null || exit 9; exec Xvfb -displayfd 3 -screen 0 800x600x24 3>\"$0\"",
+        ])
+        .arg(&number)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        note("SKIP: no shell to start Xvfb with");
+        return;
+    };
+    let began = Instant::now();
+    let display = loop {
+        let text = fs::read_to_string(&number).unwrap_or_default();
+        if text.ends_with('\n') {
+            break Some(format!(":{}", text.trim()));
+        }
+        if server.try_wait().expect("wait for Xvfb").is_some()
+            || began.elapsed() > Duration::from_secs(10)
+        {
+            break None;
+        }
+        sleep(Duration::from_millis(20));
+    };
+    let Some(display) = display else {
+        let _ = server.kill();
+        let _ = server.wait();
+        note("SKIP: Xvfb is not installed or did not start");
+        return;
+    };
+
+    let page = fixture("bench/pages/medium.html");
+    let private = dir.to_str().expect("UTF-8 test dir");
+    let run = run_shell(
+        &["--frames", "2", page.to_str().expect("UTF-8 fixture path")],
+        &[
+            ("DISPLAY", display.as_str()),
+            ("XDG_RUNTIME_DIR", private),
+            ("XDG_DATA_HOME", private),
+            ("XDG_CONFIG_HOME", private),
+            ("XDG_CACHE_HOME", private),
+            ("XDG_STATE_HOME", private),
+        ],
+        RUN_DEADLINE,
+        &dir,
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+
+    assert!(!run.timed_out(), "stderr: {}", run.stderr);
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+    assert!(
+        run.stdout.contains("rendered 2 frames"),
+        "stdout: {}",
+        run.stdout
     );
 }
 

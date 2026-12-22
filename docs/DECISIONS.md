@@ -6735,7 +6735,8 @@ says are unchanged: a missing adapter is still named before any window, after an
 
 `gpu.rs` reads which GPUs the kernel has and tells the loader to open their drivers alone, and wgpu to start
 Vulkan alone. A user's or a test's own setting is left as it is, and so is a machine with a GPU this does not
-know or none. When the chosen driver gives no adapter, the program starts itself again once with every driver
+know or none. An X11 launch loads every driver too: a GPU cannot draw on an X server without DRI3 (Xvfb, VNC,
+`ssh -X`), and only the software renderer can. When the chosen driver gives no adapter, the program starts itself again once with every driver
 and interface allowed. The C allocator gets two arenas instead of one for each thread, each 64 MiB with free
 pages no other thread can use: a quarter of what a page's memory grew to. Tried and dropped: collecting a page's
 garbage once it is idle, which gave back about 1 MB of Wikipedia's 40 MB of live JavaScript objects.
