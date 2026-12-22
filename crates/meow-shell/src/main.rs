@@ -76,6 +76,20 @@ fn main() -> ExitCode {
     let started = Instant::now();
     #[cfg(target_os = "linux")]
     {
+        if let Some(select) = meow_shell::gpu::driver_choice() {
+            // SAFETY: the process has one thread here, so nothing reads the environment meanwhile.
+            unsafe {
+                std::env::set_var(meow_shell::gpu::SELECT, select);
+                std::env::set_var(meow_shell::gpu::BACKEND, "vulkan");
+            }
+            meow_shell::gpu::NARROWED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // SAFETY: a plain setting of the C allocator, before any thread uses it. Each thread that
+        // allocates otherwise gets a 64 MiB arena of its own, whose free pages the others cannot use.
+        #[cfg(target_env = "gnu")]
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
         // winit refuses an event loop off the main thread unless the backend opts in (R28 still
         // handles a compositor that cannot start: `build_event_loop` returns an error, not a panic).
         let worker = std::thread::Builder::new()
@@ -148,8 +162,15 @@ fn run(started: Instant) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
+    // The graphics stack takes a few hundred milliseconds to start and the page's server about as long
+    // to answer, and neither needs the other: start it now (A launch does its waiting at once).
+    let graphics = std::thread::spawn(start_graphics);
     // D99: the settings file is read once, before anything parses an address.
     let settings = meow_shell::settings::load();
+    let scheme_ahead = settings
+        .dark
+        .is_none()
+        .then(|| std::thread::spawn(scheme::detect));
     if let Some(url) = settings.search.clone() {
         meow_nav::set_search_url(url);
     }
@@ -205,6 +226,8 @@ fn run(started: Instant) -> ExitCode {
             Ok(page) => (page.target.clone(), page),
             Err(error) => {
                 eprintln!("meow-shell: {error}");
+                // A driver still starting on its thread must not meet the process's exit handlers.
+                let _ = graphics.join();
                 return ExitCode::from(1);
             }
         },
@@ -245,9 +268,15 @@ fn run(started: Instant) -> ExitCode {
     // runs first because building the loop fails without a compositor, which would otherwise mask
     // the missing adapter on a headless machine. Its `AdapterInfo` is kept so the run can report
     // which adapter the probe selected (R30).
-    let adapter = match check_adapter() {
-        Ok(adapter) => adapter,
+    let (renderer, adapter) = match graphics
+        .join()
+        .unwrap_or_else(|_| Err("no graphics".into()))
+    {
+        Ok(started) => started,
         Err(error) => {
+            // The one driver this launch chose may be the one that does not work: start again with
+            // them all. Returns only when that is not what happened, or the restart itself failed.
+            meow_shell::gpu::restart_with_every_driver();
             eprintln!("meow-shell: {error}");
             return ExitCode::from(1);
         }
@@ -333,7 +362,9 @@ fn run(started: Instant) -> ExitCode {
     let scheme = match settings.dark {
         Some(true) => ColorScheme::Dark,
         Some(false) => ColorScheme::Light,
-        None => scheme::detect(),
+        None => scheme_ahead
+            .and_then(|ahead| ahead.join().ok())
+            .unwrap_or(ColorScheme::Light),
     };
     // D90: a page's `matchMedia('(prefers-color-scheme: …)')` answers from the scheme the window
     // renders with, so the two cannot disagree.
@@ -356,7 +387,7 @@ fn run(started: Instant) -> ExitCode {
     application.session = session.clone();
     application.add_window(WindowConfig::new(
         Box::new(doc),
-        ChromeRenderer::new(VelloWindowRenderer::new()),
+        ChromeRenderer::new(renderer),
     ));
     // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
     // wait can hold up the window. The launch's warning, if any, rides in the title (F1/V7): the tabs
@@ -464,6 +495,15 @@ fn build_event_loop() -> Result<EventLoop, String> {
     builder.build().map_err(|error| error.to_string())
 }
 
+/// The window's renderer with its device and shaders on their way, and the adapter it will draw with
+/// (A launch does its waiting at once). One graphics instance serves the probe and the renderer.
+fn start_graphics() -> Result<(VelloWindowRenderer, wgpu::AdapterInfo), String> {
+    let mut renderer = VelloWindowRenderer::new();
+    let adapter = check_adapter(renderer.instance())?;
+    renderer.warm_up();
+    Ok((renderer, adapter))
+}
+
 /// Prove a wgpu adapter is reachable without a window, so R28's no-adapter case is an error we
 /// name rather than a panic in the renderer, and hand back its `AdapterInfo` so the run can report
 /// which adapter the probe selected (R30). `anyrender_vello` re-exports wgpu, so this costs no
@@ -475,11 +515,9 @@ fn build_event_loop() -> Result<EventLoop, String> {
 /// window, so the probe passes `None`; the name/backend rules (`WGPU_ADAPTER_NAME`/`WGPU_BACKEND`)
 /// are the same either way. The trade: that call panics when `WGPU_ADAPTER_NAME` matches nothing,
 /// so the probe is itself a panic site — `main`'s hook turns it into exit 1 (R28).
-fn check_adapter() -> Result<wgpu::AdapterInfo, String> {
-    let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    let instance = wgpu::Instance::new(descriptor);
+fn check_adapter(instance: &wgpu::Instance) -> Result<wgpu::AdapterInfo, String> {
     block_on(wgpu::util::initialize_adapter_from_env_or_default(
-        &instance, None,
+        instance, None,
     ))
     .map(|adapter| adapter.get_info())
     .map_err(|error| format!("no usable wgpu adapter: {error}"))
@@ -3201,8 +3239,8 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, RefreshChain, Shell, bookmark_flash, check_adapter, entry_title, frames_shortfall,
-        page_may_navigate, parse_args, undo_removed,
+        Entry, RefreshChain, Shell, bookmark_flash, entry_title, frames_shortfall,
+        page_may_navigate, parse_args, start_graphics, undo_removed,
     };
     use meow_shell::nav::UrlEntry;
 
@@ -3335,7 +3373,7 @@ mod tests {
         // Whether an adapter exists is a property of the machine, so the outcome is not
         // asserted. What this covers is that the probe runs to completion (its `block_on`) and
         // reports a missing adapter as a message rather than a panic.
-        if let Err(message) = check_adapter() {
+        if let Err(message) = start_graphics() {
             assert!(
                 message.starts_with("no usable wgpu adapter:"),
                 "unexpected message: {message}"

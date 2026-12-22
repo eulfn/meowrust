@@ -21,6 +21,8 @@ rustls = "=0.23.48"
 # already depends on it, and 1.0.12 is the version in the lock file.
 webpki-roots = "=1.0.12"
 url = "2.5.9"
+# One allocator setting at launch (`mallopt`). Not a new package: most of the tree depends on this version.
+libc = "0.2.191"
 # S-sri: subresource integrity needs SHA-256/384/512, which the TLS stack already carries, and the
 # base64 its digests are written in. Neither is a new package: rustls 0.23.48 and ureq 3.6.0 already
 # depend on these exact versions, and `aws-lc-sys` (the backend behind `digest`) is already built.
