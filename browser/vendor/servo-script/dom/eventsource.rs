@@ -493,7 +493,8 @@ impl FetchResponseListener for EventSourceContext {
         if matches!(result, encoding_rs::DecoderResult::Malformed(_, _)) {
             self.parse(cx, "\u{FFFD}".chars());
         }
-        if response.is_ok() {
+        // meowrust: our `servo-net` ends a body that broke off with this error. A stream has no whole, and mostly ends so.
+        if matches!(response, Ok(()) | Err(NetworkError::DecompressionError)) {
             self.reestablish_the_connection();
         }
 
