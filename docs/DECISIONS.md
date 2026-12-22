@@ -6629,3 +6629,31 @@ Ceiling: a module redirected by its server keeps the URL that was asked for, and
 
 Verify: `crates/meow-js/tests/modules.rs` (`import_meta_url_is_the_modules_own_address`), RED first.
 Date: 2026-12-22.
+
+## D563: One test program for each big crate
+
+Why: Cargo makes a program of every file in `tests/`, and each held the whole engine: 233 programs of about
+180 MB to link, write and load. A gate after one changed line linked two hundred of them. Measured on the same
+laptop, before and after:
+
+| | before | after |
+|---|---|---|
+| build every test, nothing built yet | 250 s, 44.6 GB | 229 s, 3.5 GB |
+| build every test after a line in meow-js | 159 s, 521 CPU s | 4 s, 18 CPU s |
+| the same after a line in meow-net / meow-shell | 162 s / 83 s | 6 s / 4 s |
+| the gate | 295 s median of three days | 110 to 115 s |
+
+How: meow-js and meow-shell set `autotests = false` and name one test, `tests/all.rs`, whose modules are the
+files beside it; no test file changed but one that starts itself by name. `scripts/test_modules.sh` writes the
+list and the gate fails on a file that is not on it; `.gitattributes` joins the lists of two branches. The gate
+runs each file's tests in a process of its own, as when each was a program, so a test may still set the
+environment or a process-wide switch. The crates we did not write are now compiled for tests at `opt-level = 1`
+without debug info: they are compiled once and run by every test. (`meow-net` did the first half for sixteen
+files before.)
+
+Not covered: `cargo test --test shell` without the gate runs the files' tests in one process. A backtrace names a
+dependency's functions but not their lines.
+
+Verify: the same 2054 tests pass, and `cargo test --test js -- --list` with `--test shell` names 1413, the number
+of `#[test]` in those files. `scripts/tests/workflow_selftest.sh` covers the gate's runner.
+Date: 2026-12-22.

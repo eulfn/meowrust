@@ -1,0 +1,2 @@
+# Lists of test modules: two branches that each add a file both keep their line.
+crates/*/tests/all.rs merge=union

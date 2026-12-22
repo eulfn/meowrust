@@ -23,7 +23,9 @@ through rquickjs; ureq + rustls). Functionality and performance first; visual po
 - Conformance data: the gate fetches it into the gitignored `ref/` when it is missing (D512); to fetch it ahead,
   run `bash scripts/fetch-conformance-ref.sh` once with network access (`--replace` moves a copy at another
   commit aside). Offline, `MEOW_ALLOW_SKIP=1` skips the conformance step.
-- One test file: `cargo test --workspace --test <file> [-- <name>]` (not `-p`: it builds every crate again).
+- One test file: `cargo test --workspace --test shell -- <file>::` (`--test js` for meow-js; the other crates' files are
+  programs of their own: `--test <file>`). Not `-p`: it builds every crate again. A new file in meow-js's or
+  meow-shell's `tests/` goes on the list in `tests/all.rs`: `scripts/test_modules.sh` writes it.
 - Bench: `scripts/bench.sh`; `scripts/gate.sh --perf` compares it with `bench/baseline.json`.
 - Run: `cargo run -p meow-shell -- <url|file>`; `cargo run -q -p meow-cli -- dump <url|file>`.
 
