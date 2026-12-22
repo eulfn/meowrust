@@ -513,6 +513,8 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
+        } else if !self.paused.get() && self.ended_playback(LoopCondition::Ignored) {
+            // meowrust: it is at the end, and the player says so in a moment. One that is paused before that never does.
         } else if let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player.lock().unwrap().pause()
         {
@@ -2609,6 +2611,8 @@ impl HTMLMediaElement {
                     !this.Paused() {
                     // Step 3.2.1. Set the paused attribute to true.
                     this.paused.set(true);
+                    // meowrust: now the player too, or it goes on by itself after a jump back.
+                    this.update_media_state();
 
                     // Step 3.2.2. Fire an event named pause at the media element.
                     this.upcast::<EventTarget>().fire_event(cx, atom!("pause"));

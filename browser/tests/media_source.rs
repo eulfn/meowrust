@@ -163,11 +163,11 @@ const play = async (webm) => {
     await until('goes on when it is told to play again', () => video.currentTime > 0.9);
     await until('runs dry', () => log.includes('waiting'));
     if (video.currentTime > 2.2 || video.readyState > 2) throw `ran on: ${video.currentTime} ${video.readyState}`;
+    log.length = 0; // before there is more: on a busy computer it has run dry again by the time that this looks
     await add(one, picture[3]);
     await until('goes on', () => video.currentTime > 2.4);
 
     // A seek to where nothing is yet, and the player has no next picture either.
-    log.length = 0;
     await until('runs dry again', () => log.includes('waiting'));
     log.length = 0;
     video.currentTime = 4.5;
@@ -203,6 +203,15 @@ const play = async (webm) => {
     await goes_back(3);
     await video.play();
     await until('plays again', () => video.currentTime > 3.3 && video.currentTime < 5);
+    // To the very end while it plays, as with a video's bar, or nearly.
+    for (const before of [0, 0.2, 0, 0.2]) {
+        log.length = 0;
+        video.currentTime = video.duration - before;
+        await until(`ends after a jump to ${before} before it`, () => log.includes('ended'));
+        video.currentTime = 3;
+        await video.play();
+        await until('plays once more', () => video.currentTime > 3.1 && video.currentTime < 5);
+    }
     is('errors', video.error, null);
     video.removeAttribute('src');
     video.load();
