@@ -106,6 +106,13 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         // Step 3 Run the following steps in parallel:
 
+        // meowrust: no page reads the clipboard by itself, as there is no question to the user for it yet. Ctrl+V works.
+        let may_read = false;
+        if !may_read {
+            p.reject_error(realm, Error::NotAllowed(None));
+            return p;
+        }
+
         // TODO Step 3.1 Let r be the result of running check clipboard read permission.
         // Step 3.2 If r is false, then:
         // Step 3.2.1 Queue a global task on the permission task source, given realm’s global object,
@@ -132,6 +139,12 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
         let p = Promise::new_in_realm(realm);
 
         // Step 3 Run the following steps in parallel:
+
+        // meowrust: only soon after a click or a key.
+        if !global.as_window().has_transient_activation() {
+            p.reject_error(realm, Error::NotAllowed(None));
+            return p;
+        }
 
         // TODO write permission could be removed from spec
         // Step 3.1 Let r be the result of running check clipboard write permission.

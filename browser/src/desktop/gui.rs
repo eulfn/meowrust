@@ -736,6 +736,19 @@ impl Gui {
             // If the top parts of the GUI changed size, then update the size of the WebView and also
             // the size of its RenderingContext.
             let webview_rect = ctx.available_rect_before_wrap();
+            let dialog_open = || {
+                let webview = window.active_webview();
+                webview.is_some_and(|tab| headed_window.has_active_dialog_for_webview(tab.id()))
+            };
+            let dialog_was_open = dialog_open();
+            if dialog_was_open {
+                // The page lets go of the keyboard, so that a field or a button of the dialog can have it.
+                self.webview_widget_focused = false;
+                if let Some(webview) = window.active_webview() {
+                    let page = egui::Id::new(webview.id());
+                    ctx.memory_mut(|memory| memory.surrender_focus(page));
+                }
+            }
             headed_window.for_each_active_dialog(window, |dialog| dialog.update(ctx, webview_rect));
 
             // Some other widget may have claimed focus on this tick, so detect if the currently
@@ -748,6 +761,10 @@ impl Gui {
                     .any(|webview| egui::Id::new(webview.id()) == focused_widget)
             }) {
                 self.webview_widget_focused = false;
+            }
+            // The page has the keyboard again after a dialog with a field or a button that took it.
+            if dialog_was_open && !dialog_open() {
+                self.webview_widget_focused = true;
             }
 
             // Create a WebViewWidget for each webview, not just the active one, so that every

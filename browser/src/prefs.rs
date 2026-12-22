@@ -178,6 +178,10 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
     let mut preferences = Preferences {
         user_agent: USER_AGENT.into(),
         embedder_name: "meowrust".into(),
+        // Boxes a page makes editable: the message field of most chats and mail pages.
+        dom_exec_command_enabled: true,
+        // "Copy" buttons. Our `servo-script` never lets a page read the clipboard.
+        dom_async_clipboard_enabled: true,
         ..Default::default()
     };
     // Do not read any preferences files from the disk when testing as we do not want it

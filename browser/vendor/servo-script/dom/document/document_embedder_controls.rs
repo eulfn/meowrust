@@ -354,9 +354,9 @@ impl DocumentEmbedderControls {
                 .insert(ContextMenuElementInformationFlags::Selection);
         }
 
-        let can_cut = has_selection && editing_context.cutting_enabled();
+        let can_cut = has_selection && editing_context.cutting_enabled(cx);
         let can_copy = has_selection && editing_context.copying_enabled();
-        let can_paste = editing_context.pasting_enabled();
+        let can_paste = editing_context.pasting_enabled(cx);
         if can_paste {
             info.flags
                 .insert(ContextMenuElementInformationFlags::EditableText);
