@@ -194,10 +194,11 @@ impl TransmitBodyConnectHandler {
         self.bytes_sender = Some(sender);
 
         // If we're using an actual ReadableStream, acquire a reader for it.
+        // meowrust: a file on the disk is one too. It has its reader already when it is asked for again after a redirect.
         if let SendableBody::Stream {
-            source: BodySource::Null,
             stream,
             task_source,
+            ..
         } = &self.body
         {
             let stream = stream.clone();
@@ -208,8 +209,10 @@ impl TransmitBodyConnectHandler {
                 // TODO: Step 2, If body is null.
 
                 // Step 3, get a reader for stream.
-                rooted_stream.acquire_default_reader(cx)
-                    .expect("Couldn't acquire a reader for the body stream.");
+                if !rooted_stream.is_locked() {
+                    rooted_stream.acquire_default_reader(cx)
+                        .expect("Couldn't acquire a reader for the body stream.");
+                }
 
                 // Note: this algorithm continues when the first chunk is requested by `net`.
             }));

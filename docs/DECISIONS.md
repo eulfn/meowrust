@@ -7222,3 +7222,32 @@ every half second, as it does for all videos. AV1 at 1080p and 60 pictures a sec
 Verify: `browser/tests/media_source.rs`; by hand https://www.youtube.com/watch?v=aqz-KE-bpKQ: play, pause, jump, 1080p, full screen,
 another video.
 Date: 2026-12-22.
+
+## D594: A file can be uploaded, whole or in pieces (`blob.slice()`)
+
+A page that sent a file the user had chosen, as the body of a request (`fetch(address, { body: file })`, `xhr.send(file)`),
+broke: its script thread ended with "entered unreachable code". Servo took a reader only for a stream the page had made
+itself, and a file on the disk is sent as a stream too. Files in a form, and files the page had read into memory before, were
+sent another way and arrived.
+
+Pages cut a file into pieces to upload it in parts, and give a blob another type with `slice(0, size, type)`. Servo, its
+current version too, got most of this wrong:
+
+- Reading a piece of a file on the disk with `text()` went on to the end of the file.
+- `arrayBuffer()`, `stream()` and a piece as the body of a request took the whole file. A site that uploads in parts would
+  have got the whole file each time, without the fault above.
+- The address of a piece (`URL.createObjectURL`) never loaded, for a picture, a video or a download: the file manager asked
+  whether the whole file has an address.
+- After the first reading the piece told a smaller `size`, and a piece of that piece had the wrong bytes.
+- A range asked of a piece was not looked at.
+
+Now the file manager finds the file behind a piece and which of its bytes are meant in one place (`get_bytes_of`), for
+reading and for loading. The permission to load belongs to the piece itself, so taking back its address holds. A piece of
+something in memory gets its own copy when it gets an address, and so its own type.
+
+Limits: a file that is sent to an address which redirects (307, 308) is not sent again, as before. A piece of a file on the
+disk is loaded with the type of the file's name, not with the one the page gave. A page opened from the disk may not fetch
+any `blob:` address (it did not before either).
+
+Verify: `browser/tests/uploads.rs`.
+Date: 2026-12-22.

@@ -90,6 +90,7 @@ impl Blob {
     /// Get a FileID representing the Blob content,
     /// used by URL.createObjectURL
     pub(crate) fn get_blob_url_id(&self) -> Uuid {
+        self.global().detach_slice(&self.blob_id);
         self.global().get_blob_url_id(&self.blob_id)
     }
 
@@ -339,7 +340,7 @@ impl BlobMethods<crate::DomTypeHolder> for Blob {
     fn Text(&self, cx: &mut CurrentRealm) -> RootedPromise {
         let global = self.global();
         let p = Promise::new_in_realm(cx);
-        let id = self.get_blob_url_id();
+        let id = global.get_blob_url_id(&self.blob_id);
         global.read_file_async(
             id,
             &p,

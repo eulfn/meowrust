@@ -1,6 +1,9 @@
-//! `<input type=file>`, tried on the engine itself: what the page and the site get of the files the user chose.
+//! `<input type=file>`, tried on the engine itself: what the page and the site get of the files the user chose, and of the
+//! pieces a page cuts out of them.
 
 use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -50,21 +53,87 @@ const PAGE: &str = "<!doctype html><body style='margin:0'><input type=file><scri
     input.oncancel = () => say('cancel');
     input.onchange = async () => {
         say('change');
-        const text = await input.files[0].text();
+        window.chosen = input.files[0];
+        const text = await chosen.text();
         input.type = 'text';
         input.type = 'file';
-        say(text);
+        say(text.length);
     };
 </script>";
+
+/// Cuts pieces out of `whole`, which is 0123456789 ten thousand times: sizes, texts, and what their addresses give. A long
+/// piece is read in every way there is, each time a new one.
+const PIECES: &str = "let pieces = '';
+    const cut = async whole => {
+        const told = [], piece = whole.slice(2, 8, 'text/css'), address = URL.createObjectURL(piece);
+        const ask = async (address, range) => {
+            const got = await fetch(address, range ? { headers: { Range: `bytes=${range}` } } : {}).catch(() => null);
+            const head = name => got.headers.get(`Content-${name}`);
+            told.push(got ? `${got.status} ${head('Range')} ${head('Length')} ${await got.text()}` : 'nothing');
+        };
+        told.push(`${piece.size} ${await piece.text()} ${piece.size}`);
+        for (const range of ['', '0-', '1-2', '-2', '4-99']) await ask(address, range);
+        const inner = piece.slice(1, 4);
+        told.push(`${inner.size} ${await inner.text()} ${inner.size}`);
+        await ask(URL.createObjectURL(inner), '1-');
+        told.push(await fetch(address).then(got => got.headers.get('Content-Type'), () => 'nothing'));
+        URL.revokeObjectURL(address);
+        await ask(address, '');
+
+        const long = () => whole.slice(40003, 90001), text = '0123456789'.repeat(10000).slice(40003, 90001);
+        const read = async (name, got, wanted = text) => {
+            const it = await got;
+            if (it !== wanted) told.push(`${name}: ${it.length} letters from ${it.slice(0, 5)}`);
+        };
+        await read('text', long().text());
+        await read('buffer', long().arrayBuffer().then(bytes => new TextDecoder().decode(bytes)));
+        await read('stream', new Response(long().stream()).text());
+        await read('body', new Response(long()).text());
+        await read('address', fetch(URL.createObjectURL(long())).then(got => got.text()));
+        const send = body => fetch('/', { method: 'POST', body }).then(got => got.text());
+        await read('sent', send(long()));
+        await read('all of it sent', send(whole), '0123456789'.repeat(10000));
+        await read('sent the old way', new Promise(done => {
+            const request = new XMLHttpRequest();
+            request.onloadend = () => done(request.responseText);
+            request.open('POST', '/');
+            request.send(long());
+        }));
+        const range = { headers: { Range: 'bytes=5-40004' } };
+        await read('range', fetch(URL.createObjectURL(long()), range).then(got => got.text()), text.slice(5, 40005));
+        const known = long();
+        await known.text();
+        await read('piece of one that was read', known.slice(5, 40005).text(), text.slice(5, 40005));
+        return told.join('\\n');
+    };
+";
 
 #[test]
 fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     let folder = env::temp_dir().join(format!("meowrust-uploads-{}", process::id()));
     fs::create_dir_all(&folder).unwrap();
-    let page = folder.join("page.html");
     let file = folder.join("a name that is much longer than no file.txt");
-    fs::write(&page, PAGE).unwrap();
-    fs::write(&file, "read").unwrap();
+    fs::write(&file, "0123456789".repeat(10_000)).unwrap();
+    // The site gives the page, and sends back what is sent to it. A page on the disk may not fetch what it made itself.
+    let site = TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = Url::parse(&format!("http://{}/", site.local_addr().unwrap())).unwrap();
+    thread::spawn(move || {
+        for stream in site.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let (mut line, mut length) = (String::new(), 0);
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                if let Some(bytes) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = bytes.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut sent = vec![0; length];
+            let _ = reader.read_exact(&mut sent);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let body = if length == 0 { PAGE.as_bytes() } else { &sent };
+            let _ = (&stream).write_all(&[head.as_bytes(), body].concat());
+        }
+    });
 
     meowrust::init_crypto();
     let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(900, 300)).unwrap());
@@ -82,21 +151,22 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     };
     let user = Rc::new(User::default());
     let tab = WebViewBuilder::new(&servo, context)
-        .url(Url::from_file_path(&page).unwrap())
+        .url(page)
         .delegate(user.clone())
         .build();
     assert!(spin(10_000, &|| tab.load_status() == LoadStatus::Complete));
 
-    let said = || {
+    let ask = |script: &str| {
         let answer = Rc::new(RefCell::new(None));
         let read = answer.clone();
-        tab.evaluate_javascript("said.join()", move |value| *read.borrow_mut() = Some(value));
+        tab.evaluate_javascript(script, move |value| *read.borrow_mut() = Some(value));
         spin(3000, &|| answer.borrow().is_some());
         match answer.take() {
             Some(Ok(JSValue::String(text))) => text,
             other => format!("{other:?}"),
         }
     };
+    let said = || ask("said.join()");
     let choose = |files: Option<&PathBuf>| {
         *user.0.borrow_mut() = files.map(|file| vec![file.clone()]);
         tab.paint();
@@ -112,6 +182,21 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     choose(None);
     assert_eq!(said(), "cancel 0 empty");
     choose(Some(&file));
-    assert_eq!(said(), "cancel 0 empty,change 1 named,read 0 empty");
+    assert_eq!(said(), "cancel 0 empty,change 1 named,100000 0 empty");
+
+    let cut = |whole: &str| {
+        ask(&format!(
+            "pieces = ''; cut({whole}).then(told => pieces = told, error => pieces = `${{error}}`); ''"
+        ));
+        spin(10_000, &|| !ask("pieces").is_empty());
+        ask("pieces")
+    };
+    ask(&format!("{PIECES}''"));
+    let of_a_file = "6 234567 6\n200 null 6 234567\n206 bytes 0-5/6 6 234567\n206 bytes 1-2/6 2 34\n\
+        206 bytes 4-5/6 2 67\n206 bytes 4-5/6 2 67\n3 345 3\n206 bytes 1-2/3 2 45\ntext/plain\nnothing";
+    // A file on the disk has the type of its name.
+    assert_eq!(cut("chosen"), of_a_file);
+    let of_bytes = of_a_file.replace("text/plain", "text/css");
+    assert_eq!(cut("new Blob(['0123456789'.repeat(10000)])"), of_bytes);
     fs::remove_dir_all(&folder).unwrap();
 }

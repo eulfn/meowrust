@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Index;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use walkdir::WalkDir;
 
 use crate::async_runtime::spawn_task;
 use crate::embedder::NetToEmbedderMsg;
-use crate::fetch::methods::{CancellationListener, Data, RangeRequestBounds};
+use crate::fetch::methods::{CancellationListener, Data};
 use crate::protocols::get_range_request_bounds;
 
 pub const FILE_CHUNK_SIZE: usize = 32768; // 32 KB
@@ -141,7 +141,7 @@ impl FileManager {
             &id,
             file_token,
             &origin,
-            BlobBounds::Unresolved(range),
+            range,
             response,
         )
     }
@@ -278,37 +278,26 @@ impl FileManager {
         id: &Uuid,
         file_token: &FileTokenCheck,
         origin_in: &ImmutableOrigin,
-        bounds: BlobBounds,
+        range: Option<Range>,
         response: &mut Response,
     ) -> Result<(), BlobURLStoreError> {
-        let file_impl = self.store.get_impl(id, file_token, origin_in)?;
-        /*
-           Only Fetch Blob Range Request would have unresolved range, and only in that case we care about range header.
-        */
-        let mut is_range_requested = false;
+        // meowrust: a range is a part of the slice, not of the file the slice is from.
+        let (file_impl, slice) = self.store.get_bytes_of(id, file_token, origin_in)?;
+        let size = slice.len() as u64;
+        let is_range_requested = range.is_some();
+        let part = get_range_request_bounds(range, size)
+            .get_final(Some(size))
+            .map_err(|_| BlobURLStoreError::InvalidRange)?
+            .to_abs_blob_range(slice.len());
+        let content_range = if is_range_requested {
+            ContentRange::bytes(part.start as u64..part.end as u64, size).ok()
+        } else {
+            None
+        };
+        let range = slice.start + part.start..slice.start + part.end;
+        let len = range.len() as u64;
         match file_impl {
             FileImpl::Memory(buf) => {
-                let bounds = match bounds {
-                    BlobBounds::Unresolved(range) => {
-                        if range.is_some() {
-                            is_range_requested = true;
-                        }
-                        get_range_request_bounds(range, buf.size)
-                    },
-                    BlobBounds::Resolved(bounds) => bounds,
-                };
-                let range = bounds
-                    .get_final(Some(buf.size))
-                    .map_err(|_| BlobURLStoreError::InvalidRange)?;
-
-                let range = range.to_abs_blob_range(buf.size as usize);
-                let len = range.len() as u64;
-                let content_range = if is_range_requested {
-                    ContentRange::bytes(range.start as u64..range.end as u64, buf.size).ok()
-                } else {
-                    None
-                };
-
                 set_blob_response_headers(
                     &mut response.headers,
                     len,
@@ -333,19 +322,6 @@ impl FileManager {
 
                 let file = File::open(&metadata.path)
                     .map_err(|e| BlobURLStoreError::External(e.to_string()))?;
-                let mut is_range_requested = false;
-                let bounds = match bounds {
-                    BlobBounds::Unresolved(range) => {
-                        if range.is_some() {
-                            is_range_requested = true;
-                        }
-                        get_range_request_bounds(range, metadata.size)
-                    },
-                    BlobBounds::Resolved(bounds) => bounds,
-                };
-                let range = bounds
-                    .get_final(Some(metadata.size))
-                    .map_err(|_| BlobURLStoreError::InvalidRange)?;
 
                 let mut reader = BufReader::with_capacity(FILE_CHUNK_SIZE, file);
                 if reader.seek(SeekFrom::Start(range.start as u64)).is_err() {
@@ -354,16 +330,9 @@ impl FileManager {
                     ));
                 }
 
-                let content_range = if is_range_requested {
-                    let abs_range = range.to_abs_blob_range(metadata.size as usize);
-                    ContentRange::bytes(abs_range.start as u64..abs_range.end as u64, metadata.size)
-                        .ok()
-                } else {
-                    None
-                };
                 set_blob_response_headers(
                     &mut response.headers,
-                    metadata.size,
+                    len,
                     mime_guess::from_path(metadata.path)
                         .first()
                         .unwrap_or(mime::TEXT_PLAIN),
@@ -372,37 +341,17 @@ impl FileManager {
 
                 self.fetch_file_in_chunks(
                     &mut done_sender.clone(),
-                    reader,
+                    reader.take(len),
                     response.body.clone(),
                     cancellation_listener,
-                    range,
+                    RelativePos::full_range(),
                 );
 
                 Ok(())
             },
-            FileImpl::Sliced(parent_id, inner_rel_pos) => {
-                // Next time we don't need to check validity since
-                // we have already done that for requesting URL if necessary.
-                let bounds = RangeRequestBounds::Final(
-                    RelativePos::full_range().slice_inner(&inner_rel_pos),
-                );
-                self.fetch_blob_buf(
-                    done_sender,
-                    cancellation_listener,
-                    &parent_id,
-                    file_token,
-                    origin_in,
-                    BlobBounds::Resolved(bounds),
-                    response,
-                )
-            },
+            FileImpl::Sliced(..) => Err(BlobURLStoreError::InvalidEntry),
         }
     }
-}
-
-enum BlobBounds {
-    Unresolved(Option<Range>),
-    Resolved(RangeRequestBounds),
 }
 
 /// File manager's data store. It maintains a thread-safe mapping
@@ -447,6 +396,30 @@ impl FileManagerStore {
         }
     }
 
+    /// meowrust: the file or the memory that `id` is of, and which of its bytes it is. A slice can be one of a slice.
+    fn get_bytes_of(
+        &self,
+        id: &Uuid,
+        file_token: &FileTokenCheck,
+        origin_in: &ImmutableOrigin,
+    ) -> Result<(FileImpl, std::ops::Range<usize>), BlobURLStoreError> {
+        let file_impl = self.get_impl(id, file_token, origin_in)?;
+        let size = match &file_impl {
+            FileImpl::Memory(buf) => buf.size,
+            FileImpl::MetaDataOnly(metadata) => metadata.size,
+            FileImpl::Sliced(parent_id, rel_pos) => {
+                let (file_impl, parent) =
+                    self.get_bytes_of(parent_id, &FileTokenCheck::NotRequired, origin_in)?;
+                let slice = rel_pos.to_abs_range(parent.len());
+                return Ok((
+                    file_impl,
+                    parent.start + slice.start..parent.start + slice.end,
+                ));
+            },
+        };
+        Ok((file_impl, 0..size as usize))
+    }
+
     fn invalidate_token(&self, token: &FileTokenCheck, file_id: &Uuid) {
         if let FileTokenCheck::Required(token) = token {
             let mut entries = self.entries.write();
@@ -465,8 +438,12 @@ impl FileManagerStore {
                 // Can we remove this file?
                 let do_remove = zero_refs && no_outstanding_tokens && !valid;
 
-                if do_remove {
-                    entries.remove(file_id);
+                if do_remove &&
+                    let Some(entry) = entries.remove(file_id) &&
+                    let FileImpl::Sliced(parent_id, _) = entry.file_impl
+                {
+                    drop(entries);
+                    let _ = self.dec_ref(&parent_id, &entry.origin);
                 }
             }
         }
@@ -474,18 +451,7 @@ impl FileManagerStore {
 
     pub(crate) fn get_token_for_file(&self, file_id: &Uuid, allow_revoked: bool) -> FileTokenCheck {
         let mut entries = self.entries.write();
-        let parent_id = match entries.get(file_id) {
-            Some(entry) => {
-                if let FileImpl::Sliced(ref parent_id, _) = entry.file_impl {
-                    Some(*parent_id)
-                } else {
-                    None
-                }
-            },
-            None => return FileTokenCheck::ShouldFail,
-        };
-        let file_id = parent_id.as_ref().unwrap_or(file_id);
-
+        // meowrust: the token is for the slice. Its parent may have no address, and is kept by it.
         if let Some(entry) = entries.get_mut(file_id) {
             if !allow_revoked && !entry.is_valid_url.load(Ordering::Acquire) {
                 log::warn!("Refusing to grant token for revoked blob url: {file_id:?}");
@@ -693,12 +659,10 @@ impl FileManagerStore {
         id: &Uuid,
         file_token: &FileTokenCheck,
         origin_in: &ImmutableOrigin,
-        rel_pos: RelativePos,
     ) -> Result<(), BlobURLStoreError> {
-        let file_impl = self.get_impl(id, file_token, origin_in)?;
+        let (file_impl, range) = self.get_bytes_of(id, file_token, origin_in)?;
         match file_impl {
             FileImpl::Memory(buf) => {
-                let range = rel_pos.to_abs_range(buf.size as usize);
                 let buf = BlobBuf {
                     filename: None,
                     type_string: buf.type_string,
@@ -725,7 +689,6 @@ impl FileManagerStore {
                     .map(|s| s.to_string());
 
                 let mime = mime_guess::from_path(&metadata.path).first();
-                let range = rel_pos.to_abs_range(metadata.size as usize);
 
                 let mut file = tokio::fs::File::open(&metadata.path)
                     .await
@@ -747,18 +710,7 @@ impl FileManagerStore {
                     Err(BlobURLStoreError::InvalidEntry)
                 }
             },
-            FileImpl::Sliced(parent_id, inner_rel_pos) => {
-                // Next time we don't need to check validity since
-                // we have already done that for requesting URL if necessary
-                Box::pin(self.get_blob_buf(
-                    sender,
-                    &parent_id,
-                    file_token,
-                    origin_in,
-                    rel_pos.slice_inner(&inner_rel_pos),
-                ))
-                .await
-            },
+            FileImpl::Sliced(..) => Err(BlobURLStoreError::InvalidEntry),
         }
     }
 
@@ -769,14 +721,8 @@ impl FileManagerStore {
         id: Uuid,
         origin_in: ImmutableOrigin,
     ) -> Result<(), BlobURLStoreError> {
-        self.get_blob_buf(
-            sender,
-            &id,
-            &FileTokenCheck::NotRequired,
-            &origin_in,
-            RelativePos::full_range(),
-        )
-        .await
+        self.get_blob_buf(sender, &id, &FileTokenCheck::NotRequired, &origin_in)
+            .await
     }
 
     fn dec_ref(&self, id: &Uuid, origin_in: &ImmutableOrigin) -> Result<(), BlobURLStoreError> {
@@ -897,11 +843,13 @@ impl FileManagerStore {
 
 async fn read_file_in_chunks(
     sender: &GenericCallback<FileManagerResult<ReadFileProgress>>,
-    mut file: tokio::fs::File,
+    file: tokio::fs::File,
     size: usize,
     opt_filename: Option<String>,
     type_string: String,
 ) {
+    // meowrust: a slice ends before the file does.
+    let mut file = file.take(size as u64);
     // First chunk
     let mut buf = vec![0; FILE_CHUNK_SIZE];
     match file.read(&mut buf).await {
