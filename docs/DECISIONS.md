@@ -7024,7 +7024,8 @@ The transfer belongs to no tab: closing the tab or opening another address does 
   list. A document inside a frame is not saved by itself.
 - Saving is the old browser's `save_stream`: a hidden name until the file is whole, a name of its own beside an older file, no
   folders or leading dots in a name from the site. An unfinished file of a browser that is gone is removed at the next start.
-- A click, Enter or Space lets one file through, up to three saved up, so a page that starts its file some seconds after the
+- A click, Enter or Space lets one file through in the next 30 seconds, up to three saved up, and none when it was on the row
+  of files, so a page that starts its file some seconds after the
   click works. Any other file waits in the row under the tabs for "Save", and nothing of it is on the disk until then. Ten
   wait at the most; more are dropped. Files the user clicked for do not count, so a page cannot fill the row against them.
 - A tab that was opened for a file has no page and closes, unless it is the last one of its window. In any other the address
