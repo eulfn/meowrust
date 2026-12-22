@@ -46,6 +46,7 @@ use euclid::{Length, Point2D, Rect, Scale, Size2D};
 ))]
 use log::info;
 use log::warn;
+use meow_profile::store::{START_URL, Store};
 use servo::{
     DeviceIndependentPixel, DevicePixel, EmbedderControlId, Image, LoadStatus,
     OffscreenRenderingContext, PixelFormat, RenderingContext, TooltipControl, WebView, WebViewId,
@@ -82,6 +83,9 @@ pub struct Gui {
 
     /// The tab and the address the address row took its text from.
     followed: Option<(WebViewId, Url)>,
+
+    /// Whether the page in front has a bookmark.
+    bookmarked: bool,
 
     /// Whether the address row is to get the keyboard in the next update.
     focus_location: bool,
@@ -123,7 +127,7 @@ pub struct Gui {
 
 /// What the address row shows for a page: nothing for a new tab, so that an address can be typed at once.
 fn row_text(url: &Url) -> &str {
-    if url.as_str() == "servo:newtab" {
+    if url.as_str() == START_URL {
         ""
     } else {
         url.as_str()
@@ -318,6 +322,7 @@ impl Gui {
             location: row_text(&initial_url).to_owned(),
             location_dirty: false,
             followed: None,
+            bookmarked: false,
             focus_location: row_text(&initial_url).is_empty(),
             load_status: LoadStatus::Complete,
             status_text: None,
@@ -489,6 +494,7 @@ impl Gui {
             ..
         } = self;
 
+        let mut toggle_bookmark = false;
         let winit_window = headed_window.winit_window();
         context.run(winit_window, |ctx| {
             load_pending_favicons(ctx, window, favicon_textures);
@@ -582,6 +588,19 @@ impl Gui {
                                             UserInterfaceCommand::ReloadAll,
                                         );
                                     }
+
+                                    let (star, says) = match self.bookmarked {
+                                        true => ("★", "Remove the bookmark (Ctrl+D)"),
+                                        false => ("☆", "Bookmark this page (Ctrl+D)"),
+                                    };
+                                    let star =
+                                        ui.add(Gui::toolbar_button(star)).on_hover_text(says);
+                                    star.widget_info(|| {
+                                        let mut info = WidgetInfo::new(WidgetType::Button);
+                                        info.label = Some(says.into());
+                                        info
+                                    });
+                                    toggle_bookmark = star.clicked();
 
                                     let location_id = egui::Id::new("location_input");
                                     let location_field = ui.add_sized(
@@ -683,8 +702,7 @@ impl Gui {
                                         info
                                     });
                                     if new_window_button.clicked() {
-                                        let url = Url::parse("servo:newtab")
-                                            .expect("'servo:newtab' should be valid");
+                                        let url = Url::parse(START_URL).expect("one of ours");
                                         window.queue_user_interface_command(
                                             UserInterfaceCommand::NewWindow(
                                                 TopLevelWebViewCreationRequest::WithUrl(url),
@@ -801,6 +819,10 @@ impl Gui {
             }
         });
 
+        if toggle_bookmark {
+            self.toggle_bookmark(window);
+        }
+
         // If any egui widget requested a repaint, also request a repaint for our
         // containing window. This allows egui widget to animate on their own.
         if self.context.egui_ctx.has_requested_repaint() {
@@ -840,6 +862,26 @@ impl Gui {
         self.rendering_context.parent_context().present();
     }
 
+    /// Bookmarks the page in front, or takes its bookmark away.
+    pub(crate) fn toggle_bookmark(&mut self, window: &ServoShellWindow) {
+        let Some((_, url)) = window.active_address() else {
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https" | "file") {
+            return;
+        }
+        let url = meow_nav::without_userinfo(url);
+        let store = Store::new();
+        if store.unbookmark(url.as_str()).is_none() {
+            let title = window.active_webview().and_then(|page| page.page_title());
+            let title = title.filter(|title| !title.is_empty());
+            store.bookmark(url.as_str(), title.as_deref().unwrap_or(url.as_str()));
+        }
+        self.bookmarked = store.is_bookmarked(url.as_str());
+        window.set_needs_update();
+        window.set_needs_repaint();
+    }
+
     /// Updates the location field from the given [`RunningAppState`] when [`row_follows`] says so,
     /// returning true iff it has changed (needing an egui update).
     fn update_location_in_toolbar(&mut self, window: &ServoShellWindow, load_ended: bool) -> bool {
@@ -854,10 +896,20 @@ impl Gui {
             return false;
         }
 
+        // The keyboard goes to the page of the tab someone changed to, unless the row was asked for.
+        if !same_tab && !self.focus_location {
+            let row = Id::new("location_input");
+            self.context
+                .egui_ctx
+                .memory_mut(|memory| memory.surrender_focus(row));
+            self.webview_widget_focused = true;
+        }
+
         self.location_dirty = false;
         let text = row_text(&address.1);
         let changed = text != self.location;
         self.location = text.to_owned();
+        self.bookmarked = Store::new().is_bookmarked(address.1.as_str());
         self.followed = Some(address);
         changed
     }

@@ -4790,6 +4790,7 @@ dependencies = [
  "serde_json",
  "servo",
  "servo-allocator",
+ "servo-net-traits",
  "servo-webdriver-server",
  "signal-hook-registry",
  "surfman",

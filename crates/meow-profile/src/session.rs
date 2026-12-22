@@ -326,7 +326,7 @@ pub struct Launch {
 
 /// A file's modification time, `None` when it is absent or the platform will not say.
 /// `Ok(Some)` the lock is ours, `Ok(None)` another instance holds it, `Err` it could not be tried.
-fn lock(path: &Path) -> Result<Option<std::fs::File>, String> {
+pub fn lock(path: &Path) -> Result<Option<std::fs::File>, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;

@@ -22,6 +22,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 ))]
 use libc::c_char;
 use log::{error, info, warn};
+use meow_profile::store::START_URL;
 #[cfg(all(
     feature = "gamepad",
     not(any(target_os = "android", target_env = "ohos"))
@@ -45,6 +46,7 @@ use url::Url;
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
 use crate::session::SavedTabs;
+use crate::visits::Visits;
 use crate::webdriver::WebDriverEmbedderControls;
 use crate::window::{
     PlatformWindow, ServoShellWindow, ServoShellWindowId, TopLevelWebViewCreationRequest,
@@ -233,6 +235,9 @@ pub(crate) struct RunningAppState {
     /// The tabs on disk. `None` when this run leaves them alone.
     saved_tabs: Option<SavedTabs>,
 
+    /// The history. `None` when this run leaves it alone.
+    pub(crate) visits: Option<Visits>,
+
     /// A handle to the Servo instance.
     pub(crate) servo: Servo,
 
@@ -274,6 +279,7 @@ impl RunningAppState {
         servo: Servo,
         servoshell_preferences: ServoShellPreferences,
         saved_tabs: Option<SavedTabs>,
+        visits: Option<Visits>,
         event_loop_waker: Box<dyn EventLoopWaker>,
         user_content_manager: Rc<UserContentManager>,
         default_preferences: Preferences,
@@ -313,6 +319,7 @@ impl RunningAppState {
             webdriver_receiver,
             servoshell_preferences,
             saved_tabs,
+            visits,
             servo,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
@@ -508,6 +515,10 @@ impl RunningAppState {
             window.handle_interface_commands(self, create_platform_window);
         }
 
+        if let Some(visits) = &self.visits {
+            visits.write(|tab| self.webview_by_id(tab));
+        }
+
         // After the commands, so that what they changed is seen now and not at the next event.
         if self.windows().iter().any(|window| window.needs_update()) {
             self.save_tabs();
@@ -536,6 +547,29 @@ impl RunningAppState {
             saved_tabs.close();
         }
         !self.exit_scheduled.get()
+    }
+
+    /// Opens what a later start of the browser was to open. An address goes in a tab of the window last used. Without one,
+    /// someone wants a browser: a new window.
+    pub(crate) fn open_for_later_start(
+        self: &Rc<Self>,
+        address: Option<Url>,
+        create_platform_window: &dyn Fn(Url) -> Rc<dyn PlatformWindow>,
+    ) {
+        let last = self.windows().last().cloned();
+        let window = self.focused_window().or(last);
+        if let (Some(url), Some(window)) = (&address, window) {
+            let url = TopLevelWebViewCreationRequest::WithUrl(url.clone());
+            window.create_and_activate_toplevel_webview(self.clone(), url);
+            #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+            if let Some(window) = window.platform_window().as_headed_window() {
+                window.come_to_front();
+            }
+        } else {
+            let url = address.unwrap_or_else(|| Url::parse(START_URL).expect("one of ours"));
+            let window = create_platform_window(url.clone());
+            self.open_window(window, TopLevelWebViewCreationRequest::WithUrl(url));
+        }
     }
 
     fn save_tabs(&self) {
@@ -781,7 +815,10 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview(&webview).set_needs_update();
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_history_changed(&self, webview: WebView, entries: Vec<Url>, current: usize) {
+        if let (Some(visits), Some(url)) = (&self.visits, entries.get(current)) {
+            visits.arrived(webview.id(), url);
+        }
         self.window_for_webview(&webview).set_needs_update();
     }
 

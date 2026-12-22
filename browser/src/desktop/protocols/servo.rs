@@ -6,7 +6,6 @@
 //! Recognized shortcuts:
 //! - servo:experimental-preferences
 //! - servo:config
-//! - servo:newtab
 //! - servo:preferences
 
 use std::future::Future;
@@ -43,7 +42,6 @@ impl ProtocolHandler for ServoProtocolHandler {
 
         match url.path() {
             "config" => ResourceProtocolHandler::response_for_path(request, "/config.html"),
-            "newtab" => ResourceProtocolHandler::response_for_path(request, "/newtab.html"),
 
             "preferences" => {
                 ResourceProtocolHandler::response_for_path(request, "/preferences.html")

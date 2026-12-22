@@ -41,6 +41,6 @@ fn a_file_named_on_the_command_line_is_opened() {
     assert_eq!(start("VENDORED.md"), format!("file://{HERE}/VENDORED.md"));
     assert_eq!(start("missing.md"), "https://missing.md/");
     assert_eq!(start("https://example.com/a"), "https://example.com/a");
-    assert_eq!(start("servo:newtab"), "servo:newtab");
+    assert_eq!(start("meow://start"), "meow://start");
     assert!(start_url("", Path::new(HERE)).is_err());
 }
