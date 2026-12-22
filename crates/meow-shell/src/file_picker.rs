@@ -47,6 +47,19 @@ type Chooser = Box<dyn Fn(&PickRequest) -> Picked>;
 thread_local! {
     /// A chooser installed in place of the desktop's, for tests; `None` uses the desktop's.
     static CHOOSER: RefCell<Option<Chooser>> = const { RefCell::new(None) };
+    /// What the window has yet to tell the user about a file that was not taken or a form not sent.
+    static NOTICE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Leave `message` for the window to show, and print it for a terminal user.
+pub(crate) fn notify(message: String) {
+    eprintln!("meow-shell: {message}");
+    NOTICE.set(Some(message));
+}
+
+/// The message waiting to be shown, once.
+pub fn take_notice() -> Option<String> {
+    NOTICE.take()
 }
 
 /// Answer this thread's file inputs with `chooser` instead of the desktop's; `None` goes back to it.
@@ -205,20 +218,16 @@ pub fn usable(paths: &[PathBuf], multiple: bool) -> Option<Vec<PathBuf>> {
             break;
         }
         let Ok(meta) = std::fs::metadata(path) else {
-            eprintln!("meow-shell: cannot read the chosen file {}", path.display());
+            notify(format!("{} cannot be read", path.display()));
             continue;
         };
         if !meta.is_file() {
-            eprintln!("meow-shell: {} is not a file", path.display());
+            notify(format!("{} is not a file", path.display()));
             continue;
         }
         total = total.saturating_add(meta.len());
         if total > MAX_CHOSEN_BYTES {
-            eprintln!(
-                "meow-shell: the chosen files are over {} MiB together; {} is left out",
-                MAX_CHOSEN_BYTES >> 20,
-                path.display()
-            );
+            notify(format!("Left out: {}", too_big(path)));
             break;
         }
         out.push(path.clone());
@@ -228,29 +237,36 @@ pub fn usable(paths: &[PathBuf], multiple: bool) -> Option<Vec<PathBuf>> {
 
 /// The bytes of one chosen file, read with a cap: a file that has grown past what the form may still
 /// send — or a path swapped for an endless device after the pick — is not read whole into the form
-/// body, and `None` sends it as an empty body, as an unreadable file is. `left` is what the form's own
-/// cap still has room for, so files chosen together cannot add up past it.
-pub fn chosen_bytes(path: &Path, left: u64) -> Option<Vec<u8>> {
+/// body. `left` is what the form's own cap still has room for, so files chosen together cannot add up
+/// past it. The error says why the form cannot be sent.
+pub fn chosen_bytes(path: &Path, left: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
-    file.take(left + 1).read_to_end(&mut bytes).ok()?;
+    std::fs::File::open(path)
+        .and_then(|file| file.take(left + 1).read_to_end(&mut bytes))
+        .map_err(|_| format!("{} cannot be read", name(path)))?;
     if bytes.len() as u64 > left {
-        eprintln!(
-            "meow-shell: the chosen file {} is over the {} MiB the form has left; sending it with an empty body",
-            path.display(),
-            left >> 20
-        );
-        return None;
+        return Err(too_big(path));
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+fn too_big(path: &Path) -> String {
+    format!(
+        "{} does not fit in the {} MiB of files a form can carry",
+        name(path),
+        MAX_CHOSEN_BYTES >> 20
+    )
+}
+
+/// A file's name without its directory, as it is sent and shown.
+pub(crate) fn name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// What the page reads as the input's `value` once files are chosen: the first file's name behind
 /// `C:\fakepath\`, the string every browser reports, never the directory it came from.
 pub fn fake_path(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    format!("C:\\fakepath\\{name}")
+    format!("C:\\fakepath\\{}", name(path))
 }

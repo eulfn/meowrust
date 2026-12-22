@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blitz_dom::Document;
-use blitz_traits::net::{Entry, EntryValue, FormData};
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
 use meow_shell::interact::{LinkNav, encode_form};
@@ -78,86 +79,60 @@ fn other_encodings_send_a_file_input_as_an_empty_value() {
     );
 }
 
-/// A chosen file that grew past the cap after the pick is not read whole into the body: the read
-/// stops at the cap, so a path swapped for an endless device cannot grow the body without limit.
+/// A form whose files do not fit, or cannot be read any more, is not sent: the server would take the
+/// empty file as the upload, and nothing would tell the user. The read stops at the cap, so a path
+/// swapped for an endless device after the pick is refused too.
 #[test]
-fn a_file_that_grew_past_the_cap_is_not_read_whole() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields");
+fn a_form_whose_files_cannot_all_be_sent_is_refused() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields_refused");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("huge.bin");
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(meow_shell::file_picker::MAX_CHOSEN_BYTES + 1)
-        .unwrap();
-    drop(file);
-    let data = FormData(vec![Entry {
-        name: "avatar".into(),
-        value: EntryValue::File(path.clone()),
-    }]);
-    let (content_type, body) = encode_form("multipart/form-data", &data);
-    let boundary = content_type
-        .strip_prefix("multipart/form-data; boundary=")
-        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
-    assert_eq!(
-        String::from_utf8(body).unwrap(),
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"huge.bin\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n\r\n\
-             --{boundary}--\r\n"
-        )
-    );
-    std::fs::remove_file(&path).unwrap();
-}
-
-/// Two chosen files that each fit the per-file cap but together pass it do not both go into one
-/// body: the page picks at most `MAX_CHOSEN_FILES` files, so a body bounded only per file would grow
-/// to 64 × the cap.
-#[test]
-fn files_over_the_cap_together_send_the_second_empty() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields");
-    std::fs::create_dir_all(&dir).unwrap();
-    let each = 40u64 << 20;
-    assert!(each < meow_shell::file_picker::MAX_CHOSEN_BYTES);
-    assert!(each * 2 > meow_shell::file_picker::MAX_CHOSEN_BYTES);
-    let mut paths = Vec::new();
-    for name in ["first.bin", "second.bin"] {
+    let cap = meow_shell::file_picker::MAX_CHOSEN_BYTES;
+    let sized = |name: &str, len: u64| {
         let path = dir.join(name);
-        let file = std::fs::File::create(&path).unwrap();
-        file.set_len(each).unwrap();
-        drop(file);
-        paths.push(path);
-    }
-    let data = FormData(
-        paths
-            .iter()
-            .map(|path| Entry {
-                name: "avatar".into(),
-                value: EntryValue::File(path.clone()),
-            })
-            .collect(),
-    );
+        std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+        path
+    };
+    let half = sized("half.bin", cap / 2);
+    let over = sized("over.bin", cap / 2 + 1);
+    let form = |paths: &[&std::path::PathBuf]| {
+        let entry = |path: &&std::path::PathBuf| Entry {
+            name: "avatar".into(),
+            value: EntryValue::File(path.to_path_buf()),
+        };
+        FormData(paths.iter().map(entry).collect())
+    };
+    let send = |paths: &[&std::path::PathBuf]| encode_form("multipart/form-data", &form(paths));
 
-    let (content_type, body) = encode_form("multipart/form-data", &data);
-    let boundary = content_type
-        .strip_prefix("multipart/form-data; boundary=")
-        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
-    let mut expected = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"first.bin\"\r\n\
-         Content-Type: application/octet-stream\r\n\r\n"
-    )
-    .into_bytes();
-    expected.resize(expected.len() + each as usize, 0);
-    expected.extend_from_slice(
-        format!(
-            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; \
-             filename=\"second.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n\
-             --{boundary}--\r\n"
-        )
-        .as_bytes(),
+    let (_, body) = send(&[&half, &half]).expect("files of exactly the cap");
+    assert!(body.len() as u64 > cap);
+    drop(body);
+    let full = send(&[&half, &over]).unwrap_err();
+    assert_eq!(
+        full,
+        "over.bin does not fit in the 64 MiB of files a form can carry"
     );
-    assert_eq!(body, expected);
-    for path in &paths {
-        std::fs::remove_file(path).unwrap();
-    }
+    assert!(send(&[&std::path::PathBuf::from("/dev/zero")]).is_err());
+    let gone = send(&[&dir.join("gone.bin")]).unwrap_err();
+    assert_eq!(gone, "gone.bin cannot be read");
+
+    // Through the browser's own submit: nothing is queued, and the window is told why.
+    let links = LinkNav::new(|| {});
+    let submit = |path: &std::path::PathBuf| {
+        links.navigate_to(
+            NavigationOptions::new(
+                url::Url::parse("http://example.test/send").unwrap(),
+                Some("multipart/form-data".to_owned()),
+                0,
+            )
+            .set_document_resource(Body::Form(form(&[path])))
+            .set_method(Method::POST),
+        );
+        (links.take().len(), meow_shell::file_picker::take_notice())
+    };
+    assert_eq!(submit(&half), (1, None));
+    let told = "Form not sent: gone.bin cannot be read".to_owned();
+    assert_eq!(submit(&dir.join("gone.bin")), (0, Some(told)));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A script cannot drop a chosen file by writing a non-empty value: the write throws
@@ -222,7 +197,7 @@ fn a_chosen_file_sends_its_name_and_bytes() {
         value: EntryValue::File(path.clone()),
     }]);
 
-    let (content_type, body) = encode_form("multipart/form-data", &data);
+    let (content_type, body) = encode_form("multipart/form-data", &data).unwrap();
     let boundary = content_type
         .strip_prefix("multipart/form-data; boundary=")
         .unwrap_or_else(|| panic!("no boundary in {content_type}"));
@@ -240,7 +215,7 @@ fn a_chosen_file_sends_its_name_and_bytes() {
         "the file's directory leaked into the body"
     );
 
-    let (_, body) = encode_form("application/x-www-form-urlencoded", &data);
+    let (_, body) = encode_form("application/x-www-form-urlencoded", &data).unwrap();
     assert_eq!(String::from_utf8(body).unwrap(), "avatar=photo.bin");
     std::fs::remove_file(&path).unwrap();
 }

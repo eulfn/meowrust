@@ -159,7 +159,7 @@ fn a_login_form_posts_a_body_and_the_cookie_rides_the_next_get() {
             value: EntryValue::String("b".into()),
         },
     ]);
-    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
+    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data).unwrap();
     let page = nav.submit(&login, login.parse().unwrap(), &content_type, &body, None);
     assert!(!page.failed, "{}", page.html);
     assert!(page.html.contains("logged in"), "{}", page.html);
@@ -211,11 +211,11 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
         },
     ]);
 
-    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
+    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data).unwrap();
     assert_eq!(content_type, "application/x-www-form-urlencoded");
     assert_eq!(String::from_utf8(body).unwrap(), "user=a+b&pass=b");
 
-    let (content_type, body) = encode_form("multipart/form-data", &data);
+    let (content_type, body) = encode_form("multipart/form-data", &data).unwrap();
     let boundary = content_type
         .strip_prefix("multipart/form-data; boundary=")
         .unwrap_or_else(|| panic!("no boundary in {content_type}"));
@@ -230,13 +230,13 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
 
     // An unknown enctype is the urlencoded default, and a file entry with nothing chosen is a part
     // with an empty filename and an empty body, as a browser sends it.
-    let (content_type, _) = encode_form("text/x-unknown", &data);
+    let (content_type, _) = encode_form("text/x-unknown", &data).unwrap();
     assert_eq!(content_type, "application/x-www-form-urlencoded");
     let files = FormData(vec![Entry {
         name: "upload".into(),
         value: EntryValue::EmptyFile,
     }]);
-    let (_, body) = encode_form("multipart/form-data", &files);
+    let (_, body) = encode_form("multipart/form-data", &files).unwrap();
     let text = String::from_utf8(body).unwrap();
     assert!(
         text.contains(
@@ -262,7 +262,7 @@ fn encode_form_makes_a_text_plain_body() {
             value: EntryValue::String("2".into()),
         },
     ]);
-    let (content_type, body) = encode_form("text/plain", &data);
+    let (content_type, body) = encode_form("text/plain", &data).unwrap();
     assert_eq!(content_type, "text/plain");
     assert_eq!(String::from_utf8(body).unwrap(), "a=1\r\nb=2\r\n");
 
@@ -270,7 +270,7 @@ fn encode_form_makes_a_text_plain_body() {
         name: "q".into(),
         value: EntryValue::String("a&b=c d".into()),
     }]);
-    let (_, body) = encode_form("text/plain", &literal);
+    let (_, body) = encode_form("text/plain", &literal).unwrap();
     assert_eq!(String::from_utf8(body).unwrap(), "q=a&b=c d\r\n");
 }
 
@@ -288,7 +288,7 @@ fn a_pages_enctype_never_becomes_the_content_type() {
         "application/x-httpd-cgi",
         "multipart/form-data; boundary=evil",
     ] {
-        let (content_type, _) = encode_form(enctype, &data);
+        let (content_type, _) = encode_form(enctype, &data).unwrap();
         assert!(
             content_type
                 .chars()
@@ -356,7 +356,7 @@ fn a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin() {
         name: "to".into(),
         value: EntryValue::String("mallory".into()),
     }]);
-    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
+    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data).unwrap();
 
     // The hostile page posts to the other site: that POST must carry no cookie of that site's and
     // must say which document it came from.
