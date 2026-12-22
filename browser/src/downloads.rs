@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,7 +29,9 @@ use crate::desktop::gui::truncate_with_ellipsis;
 const MOST_ASKING: usize = 10;
 const MOST_SHOWN: usize = 20;
 /// How many files a site may send by itself after as many clicks.
-const MOST_CLICKS: u32 = 3;
+const MOST_CLICKS: usize = 3;
+/// How long after a click its file may still come without a question.
+const CLICK_COUNTS: Duration = Duration::from_secs(30);
 /// How long the row says that a file is still on its way when the user closes the browser. Closing again in that time does it.
 const CLOSING: Duration = Duration::from_secs(10);
 
@@ -54,7 +56,7 @@ enum State {
 static FILES: Mutex<Vec<File>> = Mutex::new(Vec::new());
 static ANSWERED: Condvar = Condvar::new();
 static NEWS: Mutex<Option<Vec<WebViewId>>> = Mutex::new(None);
-static CLICKS: AtomicU32 = AtomicU32::new(0);
+static CLICKS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 static CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn files() -> MutexGuard<'static, Vec<File>> {
@@ -72,9 +74,22 @@ pub fn init(folder: Option<PathBuf>, waker: Box<dyn EventLoopWaker>) {
 
 /// The user clicked, or pressed Enter: the next file is one they asked for.
 pub fn clicked() {
-    let _ = CLICKS.try_update(Relaxed, Relaxed, |clicks| {
-        (clicks < MOST_CLICKS).then_some(clicks + 1)
-    });
+    let mut clicks = clicks();
+    if clicks.len() == MOST_CLICKS {
+        clicks.remove(0);
+    }
+    clicks.push(Instant::now());
+}
+
+fn clicks() -> MutexGuard<'static, Vec<Instant>> {
+    CLICKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the user clicked for the file that comes now. A click is good for one.
+fn asked_for() -> bool {
+    let mut clicks = clicks();
+    clicks.retain(|at| at.elapsed() < CLICK_COUNTS);
+    (!clicks.is_empty()).then(|| clicks.remove(0)).is_some()
 }
 
 fn asks_about_closing(files: &[File]) -> bool {
@@ -163,12 +178,12 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
     // Of the page, for a file it made itself. A `data:` address does not tell.
     let host = url.origin().host().map(ToString::to_string);
     let site = host.unwrap_or_else(|| "A page".to_owned());
-    let clicked = CLICKS.try_update(Relaxed, Relaxed, |clicks| clicks.checked_sub(1));
+    let clicked = asked_for();
     let mut files = files();
     let asking = files
         .iter()
         .filter(|file| matches!(file.state, State::Asks));
-    if clicked.is_err() && asking.count() >= MOST_ASKING {
+    if !clicked && asking.count() >= MOST_ASKING {
         log::warn!("not saved, too many files that nobody asked for: {site}");
         return;
     }
@@ -198,11 +213,7 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
         site,
         got: 0,
         of: length.and_then(|length| length.parse().ok()),
-        state: if clicked.is_ok() {
-            State::Runs
-        } else {
-            State::Asks
-        },
+        state: if clicked { State::Runs } else { State::Asks },
         stop,
     });
     drop(files);
@@ -321,6 +332,14 @@ pub(crate) fn show(ui: &mut Ui) -> Option<f32> {
             });
         });
     });
+    // A click here is not for the page. It let the next file through, so a page got one saved for each that was refused.
+    let row_clicked = ui.input(|input| {
+        let at = input.pointer.interact_pos();
+        input.pointer.any_pressed() && at.is_some_and(|at| row.response.rect.contains(at))
+    });
+    if row_clicked {
+        clicks().clear();
+    }
     if let Some(index) = closed {
         (files.remove(index).stop)();
         ANSWERED.notify_all();
@@ -353,6 +372,35 @@ fn closing_waits_once_for_a_file_on_its_way() {
     files()[0].state = State::Asks; // nothing of it is on the disk
     *CLOSED.lock().unwrap() = None;
     assert!(may_close());
+
+    // Clicks for files: each is good for one, not for ever, and one on the row is for none.
+    clicked();
+    assert!(asked_for() && !asked_for());
+    clicks().extend(Instant::now().checked_sub(CLICK_COUNTS));
+    assert!(!asked_for());
+    let click_at = |at: egui::Pos2| {
+        clicked();
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events: vec![egui::Event::PointerMoved(at), press],
+            ..Default::default()
+        };
+        let _ = egui::Context::default().run_ui(input, |ui| {
+            show(ui);
+        });
+        asked_for()
+    };
+    assert!(click_at(egui::pos2(20.0, 500.0)), "a click on the page");
+    assert!(!click_at(egui::pos2(20.0, 8.0)), "a click on the row");
 }
 
 #[test]
