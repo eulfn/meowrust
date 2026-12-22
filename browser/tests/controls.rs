@@ -172,6 +172,66 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     assert_eq!(ask("box.textContent"), "");
     assert_eq!(*desk.clipboard.borrow(), "abc");
 
+    // An editor that writes the text itself, as Discord's does: it cancels what the browser would do and takes the event's word.
+    ask("window.told = [], window.tell = event => {
+        const { type, inputType, data, dataTransfer, isTrusted } = event, pasted = dataTransfer && dataTransfer.getData('text/plain');
+        told.push([type, inputType, data, pasted, isTrusted].join(' '));
+        return pasted || data;
+    }, box.onbeforeinput = event => { event.preventDefault(); box.append(tell(event) || ''); getSelection().collapse(box, box.childNodes.length) }, box.oninput = tell");
+    press(Key::Character("d".into()), Modifiers::empty());
+    ctrl("v");
+    press(Key::Named(NamedKey::Enter), Modifiers::empty());
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    ctrl("a");
+    ctrl("x");
+    ask("document.body.style.height = '2000px'");
+    press(Key::Character(" ".into()), Modifiers::empty());
+    assert_eq!(ask("String(scrollY)"), "0");
+    ask("told.pop(), box.lastChild.remove(), document.body.style.height = ''");
+    assert_eq!(
+        ask("[box.textContent, ...told].join()"),
+        "dabc,beforeinput insertText d  true,beforeinput insertFromPaste  abc true,beforeinput insertParagraph   true,\
+         beforeinput deleteContentBackward   true,beforeinput deleteByCut   true"
+    );
+    // One that lets the browser write is told the same afterwards; a box for plain text gets a paste as a field does.
+    ask(
+        "told = [], box.textContent = '', box.onbeforeinput = null, box.contentEditable = 'plaintext-only', box.focus()",
+    );
+    *desk.clipboard.borrow_mut() = "abc".into();
+    press(Key::Character("d".into()), Modifiers::empty());
+    ctrl("v");
+    assert_eq!(
+        ask("[box.textContent, ...told].join()"),
+        "dabc,input insertText d  true,input insertFromPaste abc  true"
+    );
+    // Backspace, with the cursor where a page puts it: behind all that is in the box. At the start only the page may do something.
+    ask("told = [], getSelection().collapse(box, box.childNodes.length)");
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    ask("getSelection().collapse(box, 0), box.onbeforeinput = tell");
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    assert_eq!(
+        ask("[box.textContent, ...told].join()"),
+        "dab,input deleteContentBackward   true,beforeinput deleteContentBackward   true"
+    );
+    // One that answers with a command of its own is not asked about that one.
+    ask("told = [], box.textContent = '', box.onbeforeinput = event => {
+        event.preventDefault(); document.execCommand('insertText', false, tell(event).toUpperCase()) }");
+    press(Key::Character("e".into()), Modifiers::empty());
+    assert_eq!(
+        ask("[box.textContent, ...told].join()"),
+        "E,beforeinput insertText e  true,input insertText E  true"
+    );
+    ask("box.onbeforeinput = box.oninput = null, box.contentEditable = true, box.textContent = ''");
+
+    // A space that a page does not let into its field does not scroll the page.
+    ask(
+        "document.body.style.height = '2000px', document.querySelector('input').onbeforeinput = event => event.preventDefault()",
+    );
+    ask("document.querySelector('input').focus()");
+    press(Key::Character(" ".into()), Modifiers::empty());
+    assert_eq!(ask("document.querySelector('input').value + scrollY"), "0");
+    ask("document.body.style.height = '', document.querySelector('input').onbeforeinput = null");
+
     // Undo in a field: word by word, a paste and what was selected in one step, and forward again.
     ask(
         "window.field = document.querySelector('input'), window.heard = [], field.oninput = event => heard.push(event.inputType)",

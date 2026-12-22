@@ -24,7 +24,7 @@ use crate::dom::element::Element;
 use crate::dom::filelist::FileList;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::window::Window;
-use crate::drag::drag_data_store::{DragDataStore, Mode};
+use crate::drag::drag_data_store::{DragDataStore, Kind, Mode};
 
 const VALID_DROP_EFFECTS: [&str; 4] = ["none", "copy", "link", "move"];
 const VALID_EFFECTS_ALLOWED: [&str; 9] = [
@@ -86,6 +86,19 @@ impl DataTransfer {
         data_store: Rc<RefCell<Option<DragDataStore>>>,
     ) -> DomRoot<DataTransfer> {
         Self::new_with_proto(cx, window, None, data_store)
+    }
+
+    /// meowrust: one that holds a plain text, to be read only.
+    pub(crate) fn new_with_text(
+        cx: &mut JSContext,
+        window: &Window,
+        data: DOMString,
+    ) -> DomRoot<DataTransfer> {
+        let mut data_store = DragDataStore::new();
+        let type_ = DOMString::from_static("text/plain");
+        let _ = data_store.add(Kind::Text { data, type_ });
+        data_store.set_mode(Mode::ReadOnly);
+        Self::new(cx, window, Rc::new(RefCell::new(Some(data_store))))
     }
 
     pub(crate) fn data_store(&self) -> Option<Ref<'_, DragDataStore>> {

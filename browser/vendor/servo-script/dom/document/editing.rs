@@ -27,7 +27,7 @@ use servo_base::generic_channel::GenericCallback;
 
 use crate::dom::clipboardevent::ClipboardEventType;
 use crate::dom::event::{EventBubbles, EventCancelable};
-use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
+use crate::dom::execcommand::execcommands::{CommandSource, DocumentExecCommandSupport};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
 use crate::dom::text_control::TextControlElement;
@@ -441,7 +441,10 @@ impl Document {
             ),
         };
 
-        self.exec_command_for_command_id(cx, command, argument)
+        // meowrust: a key the page took for itself is spent as well. A space would scroll the page.
+        let is_in_box = EditingContext::editing_host(self, cx).is_some();
+        self.exec_command_for_command_id(cx, command, argument, CommandSource::Keyboard);
+        is_in_box
     }
 
     fn handle_mousedown_event(
@@ -681,6 +684,7 @@ impl EditingContext {
                     cx,
                     DOMString::from_static("delete"),
                     DOMString::new(),
+                    CommandSource::Clipboard,
                 );
             },
         }
@@ -730,6 +734,7 @@ impl EditingContext {
                     cx,
                     DOMString::from_static("inserttext"),
                     DOMString::from(text_content),
+                    CommandSource::Clipboard,
                 );
             },
         }

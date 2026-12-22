@@ -5,6 +5,7 @@
 use cssparser::match_ignore_ascii_case;
 use js::context::JSContext;
 use script_bindings::inheritance::Castable;
+use style::Atom;
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
@@ -13,6 +14,7 @@ use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::comment::Comment;
+use crate::dom::datatransfer::DataTransfer;
 use crate::dom::document::Document;
 use crate::dom::event::Event;
 use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
@@ -22,6 +24,14 @@ use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
 use crate::dom::processinginstruction::ProcessingInstruction;
 use crate::dom::selection::Selection;
+
+/// meowrust: who asked for a command. The page's events say so, and only a person's typing asks the page first.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum CommandSource {
+    Script,
+    Keyboard,
+    Clipboard,
+}
 
 /// <https://w3c.github.io/editing/docs/execCommand/#miscellaneous-commands>
 fn is_command_listed_in_miscellaneous_section(command_name: CommandName) -> bool {
@@ -105,11 +115,53 @@ impl Node {
 }
 
 impl Document {
+    /// meowrust: `beforeinput` or `input` for a command, with what is put in. False if the page cancelled it.
+    #[expect(clippy::too_many_arguments)]
+    fn fire_input_event(
+        &self,
+        cx: &mut JSContext,
+        editing_host: &Node,
+        event_type: Atom,
+        flags: InputEventFlags,
+        command: CommandName,
+        value: &DOMString,
+        source: CommandSource,
+    ) -> bool {
+        let window = self.window();
+        let command = match (source, command) {
+            (CommandSource::Clipboard, CommandName::Delete) => CommandName::Cut,
+            (CommandSource::Clipboard, CommandName::InsertText) => CommandName::Paste,
+            _ => command,
+        };
+        // A box that takes only plain text is told of a paste as a field is, any other one gets a `DataTransfer`.
+        let transfers = command == CommandName::Paste && !editing_host.is_in_plaintext_only_state();
+        let data = (matches!(command, CommandName::InsertText | CommandName::Paste) && !transfers)
+            .then(|| value.clone());
+        let event = InputEvent::new(
+            cx,
+            window,
+            None,
+            event_type,
+            flags,
+            Some(window),
+            0,
+            data,
+            mapped_value_of_command(command),
+        );
+        if transfers {
+            event.set_data_transfer(&DataTransfer::new_with_text(cx, window, value.clone()));
+        }
+        let event = event.upcast::<Event>();
+        event.set_composed(true);
+        event.fire(cx, editing_host.upcast())
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#enabled>
     fn selection_if_command_is_enabled(
         &self,
         cx: &mut JSContext,
         command_name: CommandName,
+        source: CommandSource,
     ) -> Option<DomRoot<Selection>> {
         let selection = self.GetSelection(cx)?;
         // > Among commands defined in this specification, those listed in Miscellaneous commands are always enabled,
@@ -132,7 +184,10 @@ impl Document {
         // > and there is some editing host that is an inclusive ancestor of both its start node and its end node.
         // TODO
 
-        if !command_name.is_enabled(cx, &range, &start_container_editing_host) {
+        // meowrust: a page is told of the Backspace key where there is nothing to delete, too.
+        if source != CommandSource::Keyboard &&
+            !command_name.is_enabled(cx, &range, &start_container_editing_host)
+        {
             return None;
         }
 
@@ -197,6 +252,7 @@ pub(crate) trait DocumentExecCommandSupport {
         cx: &mut JSContext,
         command_id: DOMString,
         value: DOMString,
+        source: CommandSource,
     ) -> bool;
 }
 
@@ -260,7 +316,8 @@ impl DocumentExecCommandSupport for Document {
     ) -> Option<(CommandName, DomRoot<Selection>)> {
         // Step 2. Return true if command is both supported and enabled, false otherwise.
         let command = self.command_if_command_is_supported(command_id)?;
-        let selection = self.selection_if_command_is_enabled(cx, command)?;
+        let selection =
+            self.selection_if_command_is_enabled(cx, command, CommandSource::Script)?;
         Some((command, selection))
     }
 
@@ -270,10 +327,13 @@ impl DocumentExecCommandSupport for Document {
         cx: &mut JSContext,
         command_id: DOMString,
         value: DOMString,
+        source: CommandSource,
     ) -> bool {
-        let window = self.window();
         // Step 3. If command is not supported or not enabled, return false.
-        let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
+        let Some(command) = self.command_if_command_is_supported(&command_id) else {
+            return false;
+        };
+        let Some(mut selection) = self.selection_if_command_is_enabled(cx, command, source) else {
             return false;
         };
         // Step 4. If command is not in the Miscellaneous commands section:
@@ -292,25 +352,28 @@ impl DocumentExecCommandSupport for Document {
 
             // Step 4.2. Fire an event named "beforeinput" at affected editing host using InputEvent,
             // with its bubbles and cancelable attributes initialized to true, and its data attribute initialized to null
-            let event = InputEvent::new(
-                cx,
-                window,
-                None,
-                atom!("beforeinput"),
-                InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
-                Some(window),
-                0,
-                None,
-                mapped_value_of_command(command),
-            );
-            let event = event.upcast::<Event>();
             // Step 4.3. If the value returned by the previous step is false, return false.
-            if !event.fire(cx, affected_editing_host.upcast()) {
+            //
+            // meowrust: with the text, as <https://w3c.github.io/input-events/> has it. Not for a script's own command, as
+            // in other browsers: a page that answers this event with a command would never come to an end.
+            if source != CommandSource::Script &&
+                !self.fire_input_event(
+                    cx,
+                    &affected_editing_host,
+                    atom!("beforeinput"),
+                    InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
+                    command,
+                    &value,
+                    source,
+                )
+            {
                 return false;
             }
 
             // Step 4.4. If command is not enabled, return false.
-            let Some(new_selection) = self.selection_if_command_is_enabled(cx, command) else {
+            let Some(new_selection) =
+                self.selection_if_command_is_enabled(cx, command, CommandSource::Script)
+            else {
                 return false;
             };
             selection = new_selection;
@@ -334,7 +397,7 @@ impl DocumentExecCommandSupport for Document {
         }
 
         // Step 5. Take the action for command, passing value to the instructions as an argument.
-        let result = command.execute(cx, self, &selection, value);
+        let result = command.execute(cx, self, &selection, value.clone());
         // Step 6. If the previous step returned false, return false.
         if !result {
             return false;
@@ -343,20 +406,15 @@ impl DocumentExecCommandSupport for Document {
         // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
         // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
         if let Some(affected_editing_host) = affected_editing_host {
-            let event = InputEvent::new(
+            self.fire_input_event(
                 cx,
-                window,
-                None,
+                &affected_editing_host,
                 atom!("input"),
                 InputEventFlags::BUBBLES,
-                Some(window),
-                0,
-                None,
-                mapped_value_of_command(command),
+                command,
+                &value,
+                source,
             );
-            let event = event.upcast::<Event>();
-            event.set_trusted(true);
-            event.fire(cx, affected_editing_host.upcast());
         }
 
         // Step 8. Return true.
