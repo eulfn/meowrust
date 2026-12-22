@@ -1,4 +1,4 @@
-//! The HTTP cache: GET responses, keyed by top-level site and URL (D109), bounded in memory at [`CACHE_BYTES`] with
+//! The HTTP cache: GET responses, keyed by top-level site and URL, bounded in memory at [`CACHE_BYTES`] with
 //! least-recently-used eviction, and kept across runs by [`disk_cache`] when the shell gives it a folder.
 //!
 //! What is stored and for how long follows RFC 9111 for a private cache, minus what an alpha does not
