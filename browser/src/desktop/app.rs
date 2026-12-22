@@ -4,15 +4,13 @@
 
 //! Application entry point, runs the event loop.
 
+use std::env;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
-use std::{env, fs};
 
 use servo::protocol_handler::ProtocolRegistry;
-use servo::{
-    EventLoopWaker, Opts, Preferences, ServoBuilder, ServoUrl, UserContentManager, UserScript,
-};
+use servo::{EventLoopWaker, Opts, Preferences, ServoBuilder, UserContentManager, UserScript};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -25,7 +23,7 @@ use crate::desktop::headed_window::HeadedWindow;
 use crate::desktop::headless_window::HeadlessWindow;
 use crate::desktop::protocols;
 use crate::desktop::tracing::trace_winit_event;
-use crate::parser::get_default_url;
+use crate::parser::start_url;
 use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::RunningAppState;
 #[cfg(feature = "gamepad")]
@@ -46,7 +44,7 @@ pub struct App {
     servoshell_preferences: ServoShellPreferences,
     waker: Box<dyn EventLoopWaker>,
     event_loop_proxy: Option<EventLoopProxy<AppEvent>>,
-    initial_url: ServoUrl,
+    initial_url: Url,
     t_start: Instant,
     t: Instant,
     state: AppState,
@@ -59,12 +57,13 @@ impl App {
         servo_shell_preferences: ServoShellPreferences,
         event_loop: &ServoShellEventLoop,
     ) -> Self {
-        let initial_url = get_default_url(
-            servo_shell_preferences.url.as_deref(),
-            env::current_dir().unwrap(),
-            |path| fs::metadata(path).is_ok(),
-            &servo_shell_preferences,
-        );
+        let homepage = &servo_shell_preferences.homepage;
+        let target = servo_shell_preferences.url.as_ref().unwrap_or(homepage);
+        let initial_url = start_url(target, &env::current_dir().unwrap_or_default())
+            .unwrap_or_else(|error| {
+                log::warn!("{target:?} is not an address: {error:?}");
+                Url::parse(homepage).expect("the home page is an address")
+            });
 
         let t = Instant::now();
         App {
@@ -100,7 +99,7 @@ impl App {
             .protocol_registry(protocol_registry)
             .event_loop_waker(self.waker.clone());
 
-        let url = self.initial_url.as_url().clone();
+        let url = self.initial_url.clone();
 
         let servo = servo_builder.build();
         let platform_window = self.create_platform_window(url, active_event_loop);
@@ -137,7 +136,7 @@ impl App {
                 .map(ServoshellGamepadDelegate::new)
                 .map(Rc::new),
         ));
-        let initial_url = self.initial_url.as_url().clone();
+        let initial_url = self.initial_url.clone();
         running_state.open_window(
             platform_window,
             TopLevelWebViewCreationRequest::WithUrl(initial_url),

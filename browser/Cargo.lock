@@ -4746,6 +4746,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "meow-nav"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
+name = "meow-profile"
+version = "0.1.0"
+dependencies = [
+ "meow-nav",
+]
+
+[[package]]
 name = "meowrust"
 version = "0.1.0"
 dependencies = [
@@ -4767,6 +4781,8 @@ dependencies = [
  "keyboard-types",
  "libc",
  "log",
+ "meow-nav",
+ "meow-profile",
  "mime_guess",
  "raw-window-handle",
  "rfd",
