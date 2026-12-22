@@ -7304,9 +7304,14 @@ A site can answer an upload with 307 or 308: send it to this other address. Byte
 piece of one, did not, and the page waited for ever. The script now makes a new stream of the same file and sends it like the first
 time. The second way of sending, for redirects only, is gone.
 
-Not covered: a stream the page made itself. The standard forbids sending that twice, and the request fails.
+When the page of the file is gone before that, nobody sends it. The request ends with an error then. Servo asked for the next piece
+again and again, and kept a thread of the network busy until the browser was closed (measured: one at full load, one at half).
 
-Verify: `browser/tests/uploads.rs` sends a file and a piece of one to an address that redirects, once and twice.
+Not covered: a page that goes away in the middle of sending. Its request waits, without work, until the browser is closed.
+A stream the page made itself. The standard forbids sending that twice, and the request fails.
+
+Verify: `browser/tests/uploads.rs` sends a file and a piece of one to an address that redirects, once and twice, and stops
+the frame of a file before it is sent again.
 Date: 2026-12-22.
 
 ## D599: An MP4 in pieces is kept on the disk while it plays

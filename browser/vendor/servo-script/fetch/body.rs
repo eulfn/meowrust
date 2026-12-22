@@ -152,7 +152,8 @@ impl TransmitBodyConnectHandler {
             } => {
                 let (blob, tasks) = (blob.clone(), task_source.clone());
                 task_source.queue(task!(stream_blob_again: move |cx| {
-                    // Without a stream `requests` is dropped, which `net` takes for an error.
+                    // Without a stream, or when the page is gone before this runs, `requests` is dropped: `net` ends the
+                    // request with an error (`obtain_response`).
                     if let Ok(stream) = blob.root().get_stream(cx) {
                         Self::new(SendableBody::Stream {
                             stream: Trusted::new(&*stream),

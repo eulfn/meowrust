@@ -81,7 +81,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   50891), and parts of other drawings are brought in once each and drawn only where they are used
   (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
   (`runtime/script_runtime.rs`). Tests: the same two files.
-  Also: a file as the body of a request (`fetch/body.rs`) and pieces of blobs, the page's side of D594; such a file is sent again after a redirect (D598)
+  Also: a file as the body of a request (`fetch/body.rs`) and pieces of blobs, the page's side of D594; such a file is sent again after a redirect (D598; `http_loader.rs` in `servo-net` ends the request when nobody sends it)
   (`dom/globalscope/globalscope.rs`, `dom/file/blob.rs`). Upstream has the same faults. Test: `tests/uploads.rs`.
   Also: `MediaSource`, `SourceBuffer` and `SourceBufferList` (`dom/media/mediasource.rs`, `sourcebuffer.rs`,
   `sourcebufferlist.rs`, their files in `servo-script-bindings/webidls`), after servo PR 47269, with the calls in

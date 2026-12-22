@@ -610,7 +610,9 @@ async fn obtain_response(
                             body.extend_from_slice(&bytes);
                         },
                         Some(BodyChunk::Done) => break,
-                        None => warn!("Failed to read all chunks from request body."),
+                        // meowrust: the page is gone and nobody sends the rest. Upstream asks again for ever, which keeps
+                        // a thread busy. No `break`: a cut file is not sent as if it were whole.
+                        None => return Err(NetworkError::ConnectionFailure),
                     }
                 }
                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
