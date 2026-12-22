@@ -63,7 +63,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   Also: the Cache API, in the page's memory (`dom/serviceworker/cache.rs`, `cachestorage.rs`, their files in
   `servo-script-bindings/webidls`, and `codegen/codegen.py` for a method named `match`); inline SVG with `xmlns` or with a later
   change, and with the page's colours (the same two files, and the list `drawings` in `dom/window/window.rs`; after servo PR
-  50891) (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
+  50891), and parts of other drawings are brought in once each and drawn only where they are used
+  (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
   (`runtime/script_runtime.rs`). Tests: the same two files.
   Also: a file as the body of a request (`fetch/body.rs`) and pieces of blobs, the page's side of D594; such a file is sent again after a redirect (D598)
   (`dom/globalscope/globalscope.rs`, `dom/file/blob.rs`). Upstream has the same faults. Test: `tests/uploads.rs`.

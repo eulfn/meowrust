@@ -67,7 +67,10 @@ body { color: color(srgb 0 1 0); --c: #0f0;
 <path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg>
 <svg style='top:200px; left:300px' viewBox='0 0 20 3'><path d='M0 0h6v3H0z' fill='currentColor'/>
 <path d='M7 0h6v3H7z' fill='var(--c)'/><path d='M14 0h6v3h-6z' class='c'/></svg>
-<i style='top:200px; left:600px; background:#0f0; -webkit-mask:var(--m) 50px 0/100px 30px no-repeat'></i><script>
+<i style='top:200px; left:600px; background:#0f0; -webkit-mask:var(--m) 50px 0/100px 30px no-repeat'></i>
+<svg style='width:0; height:0'><g id='itself'><use href='#itself' /><path d='M0 0h5v5H0z'/></g>
+<g id='inner'><use href='#part' x='20' /></g></svg><svg style='width:0; height:0'><path id='part' d='M0 0h20v20H0z' fill='#0f0'/></svg>
+<svg style='top:200px; left:500px; width:40px' viewBox='0 0 40 30'><use href='#itself' x='99' /><use href='#inner' /></svg><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -189,9 +192,13 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         [[0, 0, 255], [0, 255, 0], [0, 255, 0]]
     );
 
+    // A part of another drawing, which uses one of a third: drawn where it is used, and only there. The part that uses itself
+    // took all the memory there was.
+    let white = [255, 255, 255];
+    assert_eq!(colours(&[510, 530]), [white, [0, 255, 0]]);
+
     // An icon that is a mask over a colour: the box shows where the black picture is, and only there. A picture that is not there
     // hides the box.
-    let white = [255, 255, 255];
     assert_eq!(
         colours(&[625, 675, 725, 775]),
         [white, [0, 255, 0], white, white]
