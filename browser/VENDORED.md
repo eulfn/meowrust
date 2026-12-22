@@ -29,3 +29,5 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   Also changed there: the cookies and the list of HTTPS-only sites are written every 5 seconds when they changed, not only
   when the browser closes in good order; cookies without a date and the passwords of a server's own login box are not
   written at all. Test: `a_login_outlives_a_kill_and_a_session_does_not`.
+  And `download.rs`, with its two calls in `http_loader.rs`: an answer that is a file goes to the browser, which saves it. Test:
+  `tests/downloads.rs`.

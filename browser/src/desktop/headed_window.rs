@@ -53,6 +53,7 @@ use crate::desktop::dialog::Dialog;
 use crate::desktop::event_loop::{AppEvent, RepaintEventLoopWaker};
 use crate::desktop::gui::Gui;
 use crate::desktop::keyutils::{CMD_OR_CONTROL, keyboard_modifiers_from_winit_modifiers};
+use crate::downloads;
 use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{
@@ -633,6 +634,14 @@ impl HeadedWindow {
                 .is_none_or(|point| self.gui.borrow().is_in_egui_toolbar_rect(point))
         };
 
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } = &event
+        {
+            downloads::clicked();
+        }
+
         // The browser's own keys are not overridable by the page, and work in the address row too: egui would take every
         // key pressed there.
         let mut modifier_released = false;
@@ -640,6 +649,13 @@ impl HeadedWindow {
             let keyboard_event = keyboard_event_from_winit(event, self.modifiers_state.get());
             if self.handle_intercepted_key_bindings(state.clone(), &window, &keyboard_event) {
                 return;
+            }
+            let key = &keyboard_event.event;
+            if key.state == KeyState::Down
+                && !key.repeat
+                && (key.key == Key::Named(NamedKey::Enter) || key.key == Key::Character(" ".into()))
+            {
+                downloads::clicked();
             }
             modifier_released = keyboard_event.event.state == KeyState::Up
                 && matches!(

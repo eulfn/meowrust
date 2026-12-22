@@ -25,6 +25,7 @@ use crate::desktop::headless_window::HeadlessWindow;
 use crate::desktop::profile::{Profile, hand_over};
 use crate::desktop::protocols;
 use crate::desktop::tracing::trace_winit_event;
+use crate::downloads;
 use crate::parser::start_url;
 use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::RunningAppState;
@@ -154,6 +155,14 @@ impl App {
             .unwrap_or_else(|| self.initial_url.clone());
 
         let servo = servo_builder.build();
+        // Without a window nobody could stop a file, or say yes to one.
+        if active_event_loop.is_some() {
+            let folder = dirs::download_dir().or_else(meow_nav::download::downloads_dir);
+            downloads::init(folder, self.waker.clone());
+        }
+        if self.servoshell_preferences.url.is_some() {
+            downloads::clicked();
+        }
         let platform_window = self.create_platform_window(url.clone(), active_event_loop);
 
         #[cfg(feature = "webxr")]

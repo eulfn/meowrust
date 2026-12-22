@@ -92,6 +92,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::download;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -1626,6 +1627,15 @@ async fn http_network_or_cache_fetch(
         )
         .await;
 
+        // meowrust: a file is saved as it comes from the site, so what the cache has of it is no help.
+        if response
+            .as_ref()
+            .is_some_and(|response| download::wanted(http_request, response).is_some())
+        {
+            response = None;
+            *done_chan = None;
+        }
+
         // TODO(#33616): Step 9. If aborted, then return the appropriate network error for fetchParams.
 
         // Step 10. If response is null, then:
@@ -2357,6 +2367,25 @@ async fn http_network_fetch(
     response.headers = response_stream.headers().clone();
     response.referrer = request.referrer.to_url().cloned();
     response.referrer_policy = request.referrer_policy;
+
+    // meowrust: a file goes to the browser, which saves it. The tab gets an answer that leaves it on its page.
+    if !context.cancellation_listener.cancelled() &&
+        let Some(downloads) = download::wanted(request, &response)
+    {
+        if credentials_flag {
+            set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+        }
+        context
+            .state
+            .hsts_list
+            .write()
+            .update_hsts_list_from_response(&url, &response.headers);
+        let headers = std::mem::replace(&mut response.headers, download::no_store());
+        downloads.begin(url, headers, response_stream.into_body());
+        response.status = HttpStatus::new(StatusCode::NO_CONTENT, vec![]);
+        *done_chan = None;
+        return response;
+    }
 
     let response_body = response.body.clone();
 

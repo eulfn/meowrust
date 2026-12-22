@@ -59,6 +59,7 @@ use crate::desktop::event_loop::AppEvent;
 use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
 use crate::desktop::suggestions::Suggestions;
 use crate::desktop::webview_widget::WebViewWidget;
+use crate::downloads;
 use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
@@ -156,7 +157,7 @@ fn the_address_row_follows_the_page_but_not_while_someone_types() {
     assert!(!row_follows(true, false, false, true));
 }
 
-pub(super) fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
+pub(crate) fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
     if input.chars().count() > max_length {
         let truncated: String = input.chars().take(max_length.saturating_sub(1)).collect();
         format!("{}…", truncated)
@@ -726,7 +727,8 @@ impl Gui {
                         })
                 });
 
-                *toolbar_height = Length::new(outer.response.rect.max.y);
+                let bottom = downloads::show(ctx).unwrap_or(outer.response.rect.max.y);
+                *toolbar_height = Length::new(bottom);
             } else {
                 *toolbar_height = Length::default();
             }
