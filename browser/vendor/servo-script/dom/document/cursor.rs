@@ -19,7 +19,7 @@ use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use servo_base::{Rope, RopeMovement};
 
 use crate::dom::document::editing::EditingContext;
-use crate::dom::node::ShadowIncluding;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection_range::RootedSelectionBoundary;
 use crate::dom::types::{CharacterData, HTMLBRElement, Text};
 use crate::dom::{Document, Node, NodeTraits};
