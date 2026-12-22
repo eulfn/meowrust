@@ -159,6 +159,35 @@ fn a_script_that_breaks_off_does_not_run_and_is_not_kept() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+#[test]
+fn an_event_stream_that_breaks_off_connects_again() {
+    let (address, requests) = serve(|path| match path {
+        // Without the chunk of length 0 that would end it.
+        "/events" => {
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\
+             Connection: close\r\n\r\nb\r\nretry: 10\n\n\r\n"
+                .to_owned()
+        },
+        _ => response(
+            "text/html",
+            "<script>var stream = new EventSource('/events')</script>",
+        ),
+    });
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("events-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let asked = || {
+        let requests = requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|head| head.starts_with("GET /events "))
+            .count()
+    };
+    run_until(browser(&home).arg(&address), || asked() > 1);
+    assert!(asked() > 1, "asked {} times", asked());
+    fs::remove_dir_all(&home).unwrap();
+}
+
 /// Runs the browser until `done`, then kills it.
 fn run_until(browser: &mut Command, done: impl Fn() -> bool) {
     let mut running = browser.spawn().unwrap();

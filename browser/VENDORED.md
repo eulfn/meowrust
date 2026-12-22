@@ -40,3 +40,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   Also changed there: a file input shows the name of its file and says when the choice was cancelled
   (`dom/html/form_controls/htmlinputelement.rs`), and plain text with a `charset` is a page (`dom/servoparser/mod.rs`). Tests:
   `tests/uploads.rs`, `tests/downloads.rs`.
+  Also: a `<select>` menu stays open at the first click and opens by key (`dom/html/form_controls/htmlselectelement.rs`), paste,
+  cut and "select all" in editable boxes (`dom/document/editing.rs`), pages write the clipboard only after a click and never
+  read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`). Tests:
+  `tests/controls.rs`, `tests/headless.rs`.

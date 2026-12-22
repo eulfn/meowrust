@@ -49,6 +49,8 @@ pub enum Dialog {
     },
     SelectElement {
         maybe_prompt: Option<SelectElement>,
+        /// What was chosen when it opened, for Escape. `None` until it is drawn.
+        before: Option<Vec<usize>>,
     },
     ColorPicker {
         current_color: egui::Color32,
@@ -148,6 +150,7 @@ impl Dialog {
     pub fn new_select_element_dialog(prompt: SelectElement) -> Self {
         Dialog::SelectElement {
             maybe_prompt: Some(prompt),
+            before: None,
         }
     }
 
@@ -219,6 +222,7 @@ impl Dialog {
                         |_ui| {},
                         |ui| {
                             if ui.button("Close").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
                                 is_open = false;
@@ -342,7 +346,7 @@ impl Dialog {
                     frame.content_ui.add_space(10.0);
 
                     frame.content_ui.label("Username:");
-                    frame.content_ui.text_edit_singleline(username);
+                    focus_first(&frame.content_ui.text_edit_singleline(username));
                     frame.content_ui.add_space(10.0);
 
                     frame.content_ui.label("Password:");
@@ -356,17 +360,17 @@ impl Dialog {
                         ui,
                         |_ui| {},
                         |ui| {
-                            if ui.button("Sign in").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                let request =
-                                    request.take().expect("non-None until dialog is closed");
-                                request.authenticate(username.clone(), password.clone());
-                                is_open = false;
-                            }
+                            let sign_in = ui.button("Sign in").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            // First, because Enter on this button is both.
                             if ui.button("Cancel").clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
+                                is_open = false;
+                            } else if sign_in {
+                                let request =
+                                    request.take().expect("non-None until dialog is closed");
+                                request.authenticate(username.clone(), password.clone());
                                 is_open = false;
                             }
                         },
@@ -383,20 +387,19 @@ impl Dialog {
                         ui,
                         |_ui| {},
                         |ui| {
-                            if ui.button("Allow").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                let request =
-                                    request.take().expect("non-None until dialog is closed");
-                                request.allow();
-                                is_open = false;
-                            }
+                            // Not by Enter alone: a page can ask at the moment the user presses it.
+                            let allow = ui.button("Allow").clicked();
                             if ui.button("Deny").clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
                                 let request =
                                     request.take().expect("non-None until dialog is closed");
                                 request.deny();
+                                is_open = false;
+                            } else if allow {
+                                let request =
+                                    request.take().expect("non-None until dialog is closed");
+                                request.allow();
                                 is_open = false;
                             }
                         },
@@ -446,18 +449,8 @@ impl Dialog {
                             let has_selected_device = request.as_ref().is_some_and(|request| {
                                 request.devices().get(*selected_device_index).is_some()
                             });
-                            if ui.add_enabled(has_selected_device, ok_button).clicked()
-                                || (has_selected_device
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            {
-                                let request =
-                                    request.take().expect("non-None until dialog is closed");
-                                let choice = &request.devices()[*selected_device_index].clone();
-                                if let Err(error) = request.pick_device(choice) {
-                                    warn!("Failed to send device selection: {error}");
-                                }
-                                is_open = false;
-                            }
+                            // Not by Enter alone, as above.
+                            let pick = ui.add_enabled(has_selected_device, ok_button).clicked();
                             if ui.button("Cancel").clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {
@@ -467,13 +460,24 @@ impl Dialog {
                                     warn!("Failed to send cancellation: {error}");
                                 }
                                 is_open = false;
+                            } else if pick {
+                                let request =
+                                    request.take().expect("non-None until dialog is closed");
+                                let choice = &request.devices()[*selected_device_index].clone();
+                                if let Err(error) = request.pick_device(choice) {
+                                    warn!("Failed to send device selection: {error}");
+                                }
+                                is_open = false;
                             }
                         },
                     );
                 });
                 is_open
             },
-            Dialog::SelectElement { maybe_prompt } => {
+            Dialog::SelectElement {
+                maybe_prompt,
+                before,
+            } => {
                 let Some(prompt) = maybe_prompt else {
                     // Prompt was dismissed, so the dialog should be closed too.
                     return false;
@@ -485,6 +489,21 @@ impl Dialog {
                     egui::Area::new(egui::Id::new("select-window")).fixed_pos(rect.left_bottom());
 
                 let mut selected_options = prompt.selected_options();
+                let mut scroll = before.is_none();
+                let before = before.get_or_insert_with(|| selected_options.clone());
+                if !prompt.allow_select_multiple()
+                    && let Some(id) = option_by_key(ctx, prompt.options(), &selected_options)
+                {
+                    selected_options = vec![id];
+                    scroll = true;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    is_open = false;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    selected_options.clone_from(before);
+                    is_open = false;
+                }
 
                 fn display_option(
                     ui: &mut egui::Ui,
@@ -493,6 +512,7 @@ impl Dialog {
                     is_open: &mut bool,
                     in_group: bool,
                     allow_multiple: bool,
+                    scroll: bool,
                 ) {
                     let is_checked = selected_options.contains(&option.id);
 
@@ -515,6 +535,10 @@ impl Dialog {
                         )
                         .inner;
 
+                    if scroll && is_checked {
+                        clickable_area.scroll_to_me(None);
+                    }
+
                     if clickable_area.clicked() && !option.is_disabled {
                         if allow_multiple {
                             if let Some(position) =
@@ -536,13 +560,12 @@ impl Dialog {
                     if clickable_area.hovered() && option.is_disabled {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
                     }
-
-                    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-                        *is_open = false;
-                    }
                 }
 
-                let modal = Modal::new("select_element_picker".into()).area(area);
+                // A menu, not a question: the page stays as bright as it was.
+                let modal = Modal::new("select_element_picker".into())
+                    .area(area)
+                    .backdrop_color(egui::Color32::TRANSPARENT);
                 let backdrop_response = modal
                     .show(ctx, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -556,6 +579,7 @@ impl Dialog {
                                             &mut is_open,
                                             false,
                                             prompt.allow_select_multiple(),
+                                            scroll,
                                         );
                                     },
                                     SelectElementOptionOrOptgroup::Optgroup { label, options } => {
@@ -569,6 +593,7 @@ impl Dialog {
                                                 &mut is_open,
                                                 true,
                                                 prompt.allow_select_multiple(),
+                                                scroll,
                                             );
                                         }
                                     },
@@ -605,7 +630,10 @@ impl Dialog {
                 let area =
                     egui::Area::new(egui::Id::new("select-window")).fixed_pos(rect.left_bottom());
 
-                let modal = Modal::new("select_element_picker".into()).area(area);
+                // A menu, not a question: the page stays as bright as it was.
+                let modal = Modal::new("select_element_picker".into())
+                    .area(area)
+                    .backdrop_color(egui::Color32::TRANSPARENT);
                 let backdrop_response = modal
                     .show(ctx, |ui| {
                         egui::widgets::color_picker::color_picker_color32(
@@ -709,7 +737,9 @@ impl Dialog {
                             })
                         });
 
-                    if response.response.clicked_elsewhere() {
+                    if response.response.clicked_elsewhere()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
                         is_open = false;
                     }
 
@@ -756,12 +786,96 @@ impl Dialog {
     }
 }
 
+/// The entry of a menu that a key leads to: arrows, pages, both ends, or the first letter of its name.
+fn option_by_key(
+    ctx: &egui::Context,
+    options: &[SelectElementOptionOrOptgroup],
+    selected: &[usize],
+) -> Option<usize> {
+    let options: Vec<_> = options
+        .iter()
+        .flat_map(|option| match option {
+            SelectElementOptionOrOptgroup::Option(option) => std::slice::from_ref(option),
+            SelectElementOptionOrOptgroup::Optgroup { options, .. } => options,
+        })
+        .filter(|option| !option.is_disabled)
+        .map(|option| (option.id, option.label.as_str()))
+        .collect();
+    ctx.input(|input| {
+        let steps = input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } => match key {
+                egui::Key::ArrowDown => Some(1),
+                egui::Key::ArrowUp => Some(-1),
+                egui::Key::PageDown => Some(10),
+                egui::Key::PageUp => Some(-10),
+                egui::Key::End => Some(isize::MAX),
+                egui::Key::Home => Some(isize::MIN),
+                _ => None,
+            },
+            _ => None,
+        });
+        let letter = input.events.iter().find_map(|event| match event {
+            egui::Event::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+        next_option(&options, selected.first().copied(), steps, letter)
+    })
+}
+
+fn next_option(
+    options: &[(usize, &str)],
+    selected: Option<usize>,
+    steps: Option<isize>,
+    letter: Option<&str>,
+) -> Option<usize> {
+    let last = options.len().checked_sub(1)?;
+    let at = selected.and_then(|id| options.iter().position(|option| option.0 == id));
+    let to = if let Some(steps) = steps {
+        at.map_or(0, |at| at.saturating_add_signed(steps).min(last))
+    } else {
+        let letter = letter?.to_lowercase();
+        let after = at.map_or(0, |at| at + 1);
+        (after..=last)
+            .chain(0..after)
+            .find(|index| options[*index].1.trim().to_lowercase().starts_with(&letter))?
+    };
+    Some(options[to].0)
+}
+
+#[test]
+fn a_key_leads_to_an_entry_of_a_menu() {
+    // 2 is grey and not in the list.
+    let options = [(0, "Austria"), (1, "Belgium"), (3, "Brazil"), (4, "Chile")];
+    let by = |selected, steps, letter| next_option(&options, selected, steps, letter);
+    assert_eq!(by(Some(1), Some(1), None), Some(3));
+    assert_eq!(by(Some(0), Some(-1), None), Some(0));
+    assert_eq!(by(Some(1), Some(isize::MAX), None), Some(4));
+    assert_eq!(by(Some(4), Some(isize::MIN), None), Some(0));
+    assert_eq!(by(None, Some(1), None), Some(0));
+    // The same letter again goes on to the next one, and round.
+    assert_eq!(by(Some(0), None, Some("b")), Some(1));
+    assert_eq!(by(Some(1), None, Some("B")), Some(3));
+    assert_eq!(by(Some(3), None, Some("b")), Some(1));
+    assert_eq!(by(Some(0), None, Some("x")), None);
+    assert_eq!(by(Some(0), None, None), None);
+    assert_eq!(next_option(&[], None, Some(1), None), None);
+}
+
+/// What is typed goes into this field as soon as the dialog is there.
+fn focus_first(field: &egui::Response) {
+    if field.ctx.memory(|memory| memory.focused().is_none()) {
+        field.request_focus();
+    }
+}
+
 fn make_dialog_label(message: &str, ui: &mut egui::Ui, input_text: Option<&mut String>) {
     let mut frame = egui::Frame::default().inner_margin(10.0).begin(ui);
     frame.content_ui.set_min_width(MINIMUM_UI_ELEMENT_WIDTH);
     frame.content_ui.label(message);
     if let Some(input_text) = input_text {
-        frame.content_ui.text_edit_singleline(input_text);
+        focus_first(&frame.content_ui.text_edit_singleline(input_text));
     }
     frame.end(ui);
 }

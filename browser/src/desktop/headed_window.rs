@@ -579,7 +579,9 @@ impl HeadedWindow {
             .borrow_mut()
             .entry(webview_id)
             .or_default()
-            .push(dialog)
+            .push(dialog);
+        // Else it is drawn when the mouse moves next.
+        self.winit_window.request_redraw();
     }
 
     fn remove_dialog(&self, webview_id: WebViewId, embedder_control_id: EmbedderControlId) {
@@ -590,7 +592,7 @@ impl HeadedWindow {
         dialogs.retain(|_, dialogs| !dialogs.is_empty());
     }
 
-    fn has_active_dialog_for_webview(&self, webview_id: WebViewId) -> bool {
+    pub(crate) fn has_active_dialog_for_webview(&self, webview_id: WebViewId) -> bool {
         // First lazily clean up any empty dialog vectors.
         let mut dialogs = self.dialogs.borrow_mut();
         dialogs.retain(|_, dialogs| !dialogs.is_empty());
@@ -631,12 +633,12 @@ impl HeadedWindow {
                 winit_position_to_euclid_point(position).to_f32() / self.hidpi_scale_factor(),
             ));
         }
+        let dialog_open = window
+            .active_webview()
+            .is_some_and(|webview| self.has_active_dialog_for_webview(webview.id()));
         let should_forward_mouse_event_to_egui = || {
             // If a dialog is showing, it always captures all mouse events.
-            if window
-                .active_webview()
-                .is_some_and(|webview| self.has_active_dialog_for_webview(webview.id()))
-            {
+            if dialog_open {
                 return true;
             }
             // Otherwise, if the cursor is over the egui interface, forward the event.
@@ -716,7 +718,18 @@ impl HeadedWindow {
                 window.queue_user_interface_command(UserInterfaceCommand::Back);
                 consumed = true;
             },
-            WindowEvent::KeyboardInput { .. } if self.gui.borrow().webview_widget_focused() => {
+            WindowEvent::KeyboardInput { ref event, .. }
+                if dialog_open
+                    && event.repeat
+                    && event.logical_key
+                        == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter) =>
+            {
+                // Enter that is still held down from opening the dialog does not answer it.
+                consumed = true;
+            },
+            WindowEvent::KeyboardInput { .. }
+                if !dialog_open && self.gui.borrow().webview_widget_focused() =>
+            {
                 // Keyboard events should go to the WebView unless some other GUI
                 // component has keyboard focus.
                 //
@@ -758,7 +771,11 @@ impl HeadedWindow {
                 } else {
                     // Ctrl+T gives the keyboard to the address row before Ctrl is let go. A page that is not told takes the
                     // next click for a Ctrl+click. Not Shift: a site would learn when capitals are typed in the row.
-                    consumed = response.consumed && !modifier_released;
+                    // A dialog takes every other key, as it takes the mouse: the page would press the button again that
+                    // had opened it.
+                    let key_for_dialog =
+                        dialog_open && matches!(event, WindowEvent::KeyboardInput { .. });
+                    consumed = (response.consumed || key_for_dialog) && !modifier_released;
                 }
             },
         }

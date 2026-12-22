@@ -158,7 +158,7 @@ impl Document {
                 },
                 ClipboardEventType::Cut => {
                     if let Some(selection) = editing_context.selection_content(cx) &&
-                        editing_context.cutting_enabled()
+                        editing_context.cutting_enabled(cx)
                     {
                         let canceled = editing_context.fire_cut_beforeinput_event(cx);
                         if canceled {
@@ -193,7 +193,7 @@ impl Document {
                 },
                 ClipboardEventType::Paste => {
                     if editing_context.has_selection_or_cursor() &&
-                        editing_context.pasting_enabled() &&
+                        editing_context.pasting_enabled(cx) &&
                         let Some(text_content) = clipboard_event.text_content()
                     {
                         let canceled =
@@ -644,21 +644,27 @@ impl EditingContext {
         }
     }
 
-    pub(crate) fn cutting_enabled(&self) -> bool {
+    pub(crate) fn cutting_enabled(&self, cx: &mut JSContext) -> bool {
         // `pasting_enabled` ensures that the editable content can be modified, which is necessary
         // for cutting text.
-        self.copying_enabled() && self.pasting_enabled()
+        self.copying_enabled() && self.pasting_enabled(cx)
     }
 
-    pub(crate) fn pasting_enabled(&self) -> bool {
+    /// meowrust: the box a page made editable that the cursor is in.
+    fn editing_host(document: &Document, cx: &mut JSContext) -> Option<DomRoot<Node>> {
+        if !servo_config::pref!(dom_exec_command_enabled) {
+            return None;
+        }
+        document.selection()?.GetFocusNode(cx)?.editing_host_of()
+    }
+
+    pub(crate) fn pasting_enabled(&self, cx: &mut JSContext) -> bool {
         match self {
             EditingContext::TextControl(element) => {
                 !element.text_control_element().is_read_only_or_disabled()
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
-                false
-            },
+            // meowrust
+            EditingContext::Document(document) => Self::editing_host(document, cx).is_some(),
         }
     }
 
@@ -669,8 +675,13 @@ impl EditingContext {
                     .text_control_element()
                     .remove_the_contents_of_the_selection(cx);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
+            // meowrust: the command tells the page, before and after.
+            EditingContext::Document(document) => {
+                document.exec_command_for_command_id(
+                    cx,
+                    DOMString::from_static("delete"),
+                    DOMString::new(),
+                );
             },
         }
     }
@@ -713,8 +724,13 @@ impl EditingContext {
                     .text_control_element()
                     .insert_content(cx, text_content);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
+            // meowrust: the command tells the page, before and after.
+            EditingContext::Document(document) => {
+                document.exec_command_for_command_id(
+                    cx,
+                    DOMString::from_static("inserttext"),
+                    DOMString::from(text_content),
+                );
             },
         }
     }
@@ -738,9 +754,9 @@ impl EditingContext {
                 let Some(selection) = document.GetSelection(cx) else {
                     return;
                 };
-                if let Some(node) = document
-                    .GetBody()
-                    .map(DomRoot::upcast::<Node>)
+                // meowrust: in an editable box, only what is in the box.
+                if let Some(node) = Self::editing_host(document, cx)
+                    .or_else(|| document.GetBody().map(DomRoot::upcast::<Node>))
                     .or_else(|| document.GetDocumentElement().map(DomRoot::upcast::<Node>))
                 {
                     let _ = selection.SelectAllChildren(cx, &node);

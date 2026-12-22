@@ -14,6 +14,7 @@ use embedder_traits::{SelectElementOption, SelectElementOptionOrOptgroup};
 use html5ever::{local_name, LocalName, Prefix};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
+use keyboard_types::{Key, NamedKey};
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::dom::UnrootedDom;
 use style::attr::AttrValue;
@@ -57,7 +58,7 @@ use crate::dom::nodelist::NodeList;
 use crate::dom::shadowroot::ShadowRoot;
 use crate::dom::shadowroot::ua_shadowroot::{CreateUAShadowRootForSelf, UAShadowRoot};
 use crate::dom::text::Text;
-use crate::dom::types::{FocusEvent, HTMLDataListElement, MouseEvent};
+use crate::dom::types::{FocusEvent, HTMLDataListElement, KeyboardEvent, MouseEvent};
 use crate::dom::validation::{is_barred_by_datalist_ancestor, Validatable};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 use crate::dom::node::virtualmethods::VirtualMethods;
@@ -1025,7 +1026,8 @@ impl VirtualMethods for HTMLSelectElement {
     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
         self.super_type().unwrap().handle_event(cx, event);
         if let Some(event) = event.downcast::<FocusEvent>() &&
-            *event.upcast::<Event>().type_() != *"blur"
+            // meowrust: was `!=`, so the focus that comes with the first click closed the menu again.
+            *event.upcast::<Event>().type_() == *"blur"
         {
             self.owner_document()
                 .embedder_controls()
@@ -1042,6 +1044,23 @@ impl VirtualMethods for HTMLSelectElement {
             *event.type_() == *"mousedown"
         {
             self.show_menu(cx);
+        }
+
+        // meowrust: the menu opens by key too.
+        if event.IsTrusted() &&
+            *event.type_() == *"keydown" &&
+            !self
+                .upcast::<HTMLElement>()
+                .is_form_element_disabled(cx.no_gc()) &&
+            let Some(key_event) = event.downcast::<KeyboardEvent>() &&
+            match key_event.key() {
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => true,
+                Key::Character(character) => character == " ",
+                _ => false,
+            }
+        {
+            self.show_menu(cx);
+            event.mark_as_handled();
         }
     }
 }

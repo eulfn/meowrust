@@ -7104,3 +7104,30 @@ Not covered: dropping a file into a page (Discord, mail). It needs drag events i
 Verify: `browser/tests/uploads.rs`, `browser/tests/downloads.rs`; by hand with `~/orch/lab/window/site/uploads.html` and
 `~/orch/lab/window/drop.py`.
 Date: 2026-12-22.
+
+## D590: Dialogs take the keyboard, menus open, editable boxes and copy buttons work
+
+Seen in a real window, on pages of our own:
+
+- With a dialog open, keys still went to the page: Enter pressed the button behind an alert again, and a new alert came up
+  each time. Now an open dialog has the keyboard as it already had the mouse. The browser's own keys (Ctrl+W, Ctrl+T) go
+  first, so a page that asks without end cannot hold its tab. Enter still held down from opening a dialog does not answer it.
+- Enter alone no longer allows a permission or picks a device. A page can ask at the moment the user presses Enter. The button
+  has to be clicked, or reached with Tab. In the sign-in dialog, Enter on "Cancel" cancels.
+- A `<select>` menu closed again at the first click: Servo 0.9.0 hides it on every focus event but `blur`, and means the
+  opposite. It also was drawn only when the mouse moved next. It opens by Space and the arrows too, and inside it the arrows,
+  Page Up and Down, Home, End, first letters, Enter and Escape work.
+- Boxes that a page makes editable (`contenteditable`, the message field of most chats) took no text. The engine has the code
+  behind `dom_exec_command_enabled`, now on. Paste, cut and "select all" in them were missing and are ours.
+- "Copy" buttons use `navigator.clipboard`, now on. Writing needs a click or a key shortly before. **No page can read the
+  clipboard**: the engine would have given it to any page without a question, and there is no question to the user yet. Ctrl+V
+  is not affected.
+
+Also here, because it changes the same crate: a live stream (`EventSource`) whose connection breaks off connects again. Since
+D578 a body that broke off is an error, and the engine took an error for the end of the stream.
+
+Limits: pasted text comes in as plain text. In an editable box the arrow keys, Home and End do not move the cursor yet. No undo in fields, no zoom, no find in page yet.
+
+Verify: `browser/tests/controls.rs`, `an_event_stream_that_breaks_off_connects_again` in `browser/tests/headless.rs`,
+`a_key_leads_to_an_entry_of_a_menu`; by hand with `~/orch/lab/window/site/controls.html`.
+Date: 2026-12-22.
