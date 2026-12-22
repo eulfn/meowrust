@@ -7282,7 +7282,7 @@ Date: 2026-12-22.
 
 ## D597: A jump in a video ends, whatever happens to it
 
-Three faults of the player, each seen on ordinary pages that load a file:
+Faults of the player, each seen on ordinary pages that load a file:
 
 - The length was missing at `loadedmetadata` in 30 of 80 videos that loaded 16 at once, and a jump made there was lost in 5.
   `GstPlay` tells what it knows first and asks for the length after it. We ask at once.
@@ -7291,6 +7291,11 @@ Three faults of the player, each seen on ordinary pages that load a file:
   get through any more once the player is stopped. 368 rounds without a freeze.
 - In Ogg a jump never ended. The page wants to hear a time within half a second of the one it asked for, and Ogg lands where a
   page of the file begins. The player now tells the time that was asked for.
+- A jump, or another speed, that a page asked for just as the jump before it ended froze the page (found in review, 12-23): the
+  player held its lock and waited for ours, the page the other way round. Where a jump goes has a lock of its own now.
+- `ended` did not come now and then on a busy computer (12-23). The player tells its position some milliseconds before it says that
+  this was the end; the page then paused it, and one that is paused never says it. It is now paused after it has said so.
+  A jump to the very end while it plays showed it at once.
 
 Left: after such a landing `currentTime` says the time that was asked for until it plays on. GStreamer cannot jump in MP4 that is
 stored in pieces (`moof`): that is an error, and ends the video.

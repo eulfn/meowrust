@@ -101,6 +101,15 @@ const plain = async () => {
     const seen = new Set();
     for (const start = performance.now(); performance.now() - start < 1000; await pause(10)) seen.add(video.currentTime);
     if (seen.size < 10) throw `the time in one second: ${[...seen]}`;
+    // The speed is set all the time while jumps end: the two waited for each other, and the page stood still for good.
+    for (const start = performance.now(); performance.now() - start < 4000;) {
+        video.currentTime = video.currentTime > 3 ? 1 : 4;
+        for (let n = 0; n < 40; n++) {
+            for (let i = 0; i < 100; i++) video.playbackRate = i % 2 ? 1 : 1.5;
+            await pause(0);
+        }
+        await until('a jump among many is over', () => !video.seeking);
+    }
     video.currentTime = 5;
     await until('a plain one ends', () => log.includes('ended'));
     await pause(300);
@@ -154,11 +163,11 @@ const play = async (webm) => {
     await until('goes on when it is told to play again', () => video.currentTime > 0.9);
     await until('runs dry', () => log.includes('waiting'));
     if (video.currentTime > 2.2 || video.readyState > 2) throw `ran on: ${video.currentTime} ${video.readyState}`;
+    log.length = 0; // before there is more: on a busy computer it has run dry again by the time that this looks
     await add(one, picture[3]);
     await until('goes on', () => video.currentTime > 2.4);
 
     // A seek to where nothing is yet, and the player has no next picture either.
-    log.length = 0;
     await until('runs dry again', () => log.includes('waiting'));
     log.length = 0;
     video.currentTime = 4.5;
@@ -194,6 +203,15 @@ const play = async (webm) => {
     await goes_back(3);
     await video.play();
     await until('plays again', () => video.currentTime > 3.3 && video.currentTime < 5);
+    // To the very end while it plays, as with a video's bar, or nearly.
+    for (const before of [0, 0.2, 0, 0.2]) {
+        log.length = 0;
+        video.currentTime = video.duration - before;
+        await until(`ends after a jump to ${before} before it`, () => log.includes('ended'));
+        video.currentTime = 3;
+        await video.play();
+        await until('plays once more', () => video.currentTime > 3.1 && video.currentTime < 5);
+    }
     is('errors', video.error, null);
     video.removeAttribute('src');
     video.load();
