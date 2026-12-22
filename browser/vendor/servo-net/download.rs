@@ -12,6 +12,7 @@ use hyper::body::Bytes;
 use net_traits::NetworkError;
 use net_traits::request::Request;
 use net_traits::response::Response;
+use servo_base::id::WebViewId;
 use servo_url::ServoUrl;
 use tokio::sync::mpsc::{Receiver, channel};
 
@@ -20,6 +21,8 @@ use crate::fetch::methods::Data;
 
 /// A file on its way.
 pub struct Download {
+    /// The tab that asked for it. It has no page if it was opened for the file.
+    pub tab: Option<WebViewId>,
     pub url: ServoUrl,
     pub headers: HeaderMap,
     /// `Data::Done` comes after the last byte. A body that ends without it is not whole.
@@ -46,6 +49,7 @@ impl Downloads {
     /// The transfer is its own from here on: the tab may go elsewhere, and nothing of the body is kept for the cache.
     pub(crate) fn begin(
         &self,
+        tab: Option<WebViewId>,
         url: ServoUrl,
         headers: HeaderMap,
         body: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
@@ -68,6 +72,7 @@ impl Downloads {
         });
         spawn_task(transfer);
         (self.start)(Download {
+            tab,
             url,
             headers,
             body: receiver,

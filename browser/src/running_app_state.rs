@@ -525,9 +525,19 @@ impl RunningAppState {
         if self.windows().iter().any(|window| window.needs_update()) {
             self.save_tabs();
         }
-        let new_in_downloads = downloads::changed();
+        let news = downloads::news();
+        for tab in news.iter().flatten() {
+            // Opened for a file, it has no page to show. Not the last one: its window would go too.
+            if let Some(webview) = self.webview_by_id(*tab)
+                && webview.url().is_none()
+                && let window = self.window_for_webview(&webview)
+                && window.webviews().len() > 1
+            {
+                window.close_webview(*tab);
+            }
+        }
         for window in self.windows.borrow().iter() {
-            if new_in_downloads {
+            if news.is_some() {
                 window.set_needs_repaint();
             }
             window.update_and_request_repaint_if_necessary(self);

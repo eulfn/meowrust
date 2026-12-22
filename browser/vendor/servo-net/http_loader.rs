@@ -2381,7 +2381,12 @@ async fn http_network_fetch(
             .write()
             .update_hsts_list_from_response(&url, &response.headers);
         let headers = std::mem::replace(&mut response.headers, download::no_store());
-        downloads.begin(url, headers, response_stream.into_body());
+        downloads.begin(
+            request.target_webview_id,
+            url,
+            headers,
+            response_stream.into_body(),
+        );
         response.status = HttpStatus::new(StatusCode::NO_CONTENT, vec![]);
         *done_chan = None;
         return response;

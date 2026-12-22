@@ -4,11 +4,12 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
 use egui::{Panel, ScrollArea, Ui};
 use headers::HeaderMap;
 use net::download::{DOWNLOADS, Download, Downloads};
@@ -16,8 +17,8 @@ use net::fetch::methods::Data;
 use net_traits::fetch::headers::extract_mime_type_as_mime;
 use net_traits::mime_classifier::{MediaType, MimeClassifier};
 use net_traits::request::{Destination, RequestMode};
-use servo::EventLoopWaker;
 use servo::protocol_handler::{Request, Response};
+use servo::{EventLoopWaker, WebViewId};
 use tokio::sync::mpsc::Receiver;
 
 use crate::desktop::gui::truncate_with_ellipsis;
@@ -48,7 +49,7 @@ enum State {
 
 static FILES: Mutex<Vec<File>> = Mutex::new(Vec::new());
 static ANSWERED: Condvar = Condvar::new();
-static CHANGED: AtomicBool = AtomicBool::new(false);
+static NEWS: Mutex<Option<Vec<WebViewId>>> = Mutex::new(None);
 static CLICKS: AtomicU32 = AtomicU32::new(0);
 
 fn files() -> MutexGuard<'static, Vec<File>> {
@@ -71,9 +72,9 @@ pub fn clicked() {
     });
 }
 
-/// Whether the row has something new to show since the last call.
-pub(crate) fn changed() -> bool {
-    CHANGED.swap(false, Relaxed)
+/// `None` when the row has nothing new to show since the last call. With the tabs that asked for a file since then.
+pub(crate) fn news() -> Option<Vec<WebViewId>> {
+    NEWS.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 /// What a browser that was killed left behind: `save_stream` writes under such a name until a file is whole.
@@ -118,6 +119,7 @@ fn is_file(request: &Request, response: &Response) -> bool {
 fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWaker>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let Download {
+        tab,
         url,
         headers,
         body,
@@ -154,20 +156,22 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
         stop,
     });
     drop(files);
-    let tell = move || {
-        CHANGED.store(true, Relaxed);
+    let tell = move |tab: Option<WebViewId>| {
+        let mut news = NEWS.lock().unwrap_or_else(PoisonError::into_inner);
+        news.get_or_insert_default().extend(tab);
+        drop(news);
         waker.wake();
     };
-    tell();
+    tell(tab);
     thread::spawn(move || {
-        let state = match save(id, folder.as_deref(), &name, body, &tell) {
+        let state = match save(id, folder.as_deref(), &name, body, &|| tell(None)) {
             Ok(path) => State::Saved(path),
             Err(why) => State::Failed(why),
         };
         if let Some(file) = self::files().iter_mut().find(|file| file.id == id) {
             file.state = state;
         }
-        tell();
+        tell(None);
     });
 }
 
@@ -219,7 +223,9 @@ pub(crate) fn show(ui: &mut Ui) -> Option<f32> {
     }
     let mut closed = None;
     let row = Panel::top("downloads").show_inside(ui, |ui| {
-        ScrollArea::horizontal().show(ui, |ui| {
+        // Its bar would lie over the buttons.
+        let area = ScrollArea::horizontal().scroll_bar_visibility(AlwaysHidden);
+        area.show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (index, file) in files.iter_mut().enumerate().rev() {
                     ui.strong(truncate_with_ellipsis(&file.name, 40))
