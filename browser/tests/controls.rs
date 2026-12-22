@@ -478,6 +478,113 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     );
     ask("lines.remove()");
 
+    // Undo in editable boxes: word by word as in fields, and everything else as in Brave. The cursor goes along, and what the
+    // page itself has put in since stays.
+    ask("document.body.insertAdjacentHTML('afterbegin', `<div style='top:260px'><p contenteditable>else</p></div>`),
+        window.pair = document.body.firstChild, window.other = pair.firstChild, window.box = document.createElement('section'),
+        box.contentEditable = true, pair.append(box), window.heard = [],
+        window.state = () => {
+            const all = getSelection(), place = (node, offset) => {
+                const path = [];
+                for (; node != box && node != other; node = node.parentNode)
+                    path.unshift([...node.parentNode.childNodes].indexOf(node));
+                return `${path.join('.')}:${offset}`;
+            };
+            return `${box.innerHTML} ${place(all.anchorNode, all.anchorOffset)}` +
+                (all.isCollapsed ? '' : `-${place(all.focusNode, all.focusOffset)}`);
+        },
+        window.begin = (html, first, start, last = first, end = start) => {
+            box.innerHTML = html, box.focus(), heard = [];
+            const text = at => box.childNodes[at].firstChild;
+            getSelection().setBaseAndExtent(text(first), start, text(last), end);
+        },
+        ['beforeinput', 'input'].forEach(type => pair.addEventListener(type,
+            event => event.inputType.startsWith('history') && heard.push(`${type} ${event.inputType}`)))");
+    // The state after each Ctrl+Z and Ctrl+Y, and before the first of them.
+    let edit = |begin: &str, keys: &str| {
+        ask(&format!("begin({begin})"));
+        for name in keys.split(' ') {
+            let control = name.starts_with('^');
+            if control {
+                spin(20, &|| false);
+                ask("window.seen = [...(window.seen ?? []), state()], 'seen'");
+            }
+            let key = match name.trim_start_matches('^') {
+                "enter" => Key::Named(NamedKey::Enter),
+                "back" => Key::Named(NamedKey::Backspace),
+                "space" => Key::Character(" ".into()),
+                letter => Key::Character(letter.into()),
+            };
+            for state in [KeyState::Down, KeyState::Up] {
+                let mut event = KeyboardEvent::from_state_and_key(state, key.clone());
+                event.event.modifiers.set(Modifiers::CONTROL, control);
+                tab.notify_input_event(InputEvent::Keyboard(event));
+            }
+        }
+        spin(20, &|| false);
+        ask("(() => { const all = [...(window.seen ?? []), state()]; window.seen = []; return all.join(' | '); })()")
+    };
+    assert_eq!(
+        edit("'<p>one</p>', 0, 3", "space t w space s i ^z ^z ^y ^y ^z x ^y ^z"),
+        "<p>one tw si</p> 0.0:9 | <p>one tw</p> 0.0:6 | <p>one</p> 0.0:3 | <p>one tw</p> 0.0:6 | <p>one tw si</p> 0.0:9 | \
+         <p>one twx</p> 0.0:7 | <p>one twx</p> 0.0:7 | <p>one tw</p> 0.0:6"
+    );
+    assert_eq!(
+        edit("'<p>one</p>', 0, 3", "a b back back back ^z ^z ^y"),
+        "<p>on</p> 0.0:2 | <p>oneab</p> 0.0:5 | <p>one</p> 0.0:3 | <p>oneab</p> 0.0:5"
+    );
+    assert_eq!(
+        edit("'<p>one</p>', 0, 1", "enter ^z ^y"),
+        "<p>o</p><p>ne</p> 1.0:0 | <p>one</p> 0.0:1 | <p>o</p><p>ne</p> 1.0:0"
+    );
+    assert_eq!(
+        edit("'<p>one</p><p>two</p>', 1, 0", "back ^z ^y"),
+        "<p>onetwo</p> 0.0:3 | <p>one</p><p>two</p> 1.0:0 | <p>onetwo</p> 0.0:3"
+    );
+    assert_eq!(
+        edit("'<p>one</p><p>two</p><p>six</p>', 0, 1, 2, 2", "x ^z ^y"),
+        "<p>oxx</p> 0.0:2 | <p>one</p><p>two</p><p>six</p> 0.0:1-2.0:2 | <p>oxx</p> 0.0:2"
+    );
+    assert_eq!(
+        ask("heard.join()"),
+        "beforeinput historyUndo,input historyUndo,beforeinput historyRedo,input historyRedo"
+    );
+    assert_eq!(
+        ask("(() => {
+            begin('<p>one</p>', 0, 3);
+            const out = [], run = (...command) => out.push(document.execCommand(...command), state());
+            run('insertText', false, 'x\\ny'), run('undo'), run('redo');
+            begin('<p>one two</p>', 0, 0, 0, 3), run('bold'), run('undo'), run('redo');
+            return [...out, heard].join(' | ');
+        })()"),
+        "true | <p>onex</p><p>y</p> 1.0:1 | true | <p>one</p> 0.0:3 | true | <p>onex</p><p>y</p> 1.0:1 | \
+         true | <p><b>one</b> two</p> 0.0.0:0-0.0.0:3 | true | <p>one two</p> 0.0:0-0.0:3 | \
+         true | <p><b>one</b> two</p> 0.0.0:0-0.0.0:3 | input historyUndo,input historyRedo"
+    );
+    // The page's own words stay, a page may say no, and the step is taken back in the box it was made in.
+    ask("begin('<p>one</p>', 0, 3), document.execCommand('insertText', false, 'ab'), box.firstChild.firstChild.data += '!',
+        box.append(document.createElement('hr'))");
+    ask("pair.onbeforeinput = event => event.preventDefault()");
+    ctrl("z");
+    assert_eq!(ask("box.innerHTML"), "<p>oneab!</p><hr>");
+    ask("pair.onbeforeinput = null, getSelection().selectAllChildren(other), other.focus()");
+    ctrl("z");
+    assert_eq!(
+        ask("state() + (document.activeElement == box)"),
+        "<p>one!</p><hr> 0.0:3true"
+    );
+    // What the page has replaced is not mixed with what was there before.
+    ask("begin('<p>one</p><p>two</p>', 1, 0), document.execCommand('delete'), box.innerHTML = '<p>new</p>', heard = []");
+    ctrl("z");
+    assert_eq!(ask("box.innerHTML"), "<p>new</p>");
+    assert_eq!(
+        ask("[document.queryCommandEnabled('undo'), document.execCommand('undo'), heard].join()"),
+        "false,false,beforeinput historyUndo"
+    );
+    ctrl("z");
+    assert_eq!(ask("heard.length + box.innerHTML"), "1<p>new</p>");
+    ask("pair.remove()");
+
     // Text that is not in such a box stays.
     let reads = desk.reads.get();
     click(115.0);

@@ -773,11 +773,13 @@ impl EditingContext {
         }
     }
 
-    /// meowrust: only in fields so far.
+    /// meowrust: Ctrl+Z and Ctrl+Y.
     pub(crate) fn undo(&self, cx: &mut JSContext, redo: bool) -> bool {
         match self {
             EditingContext::TextControl(element) => element.text_control_element().undo(cx, redo),
-            EditingContext::Document(..) => false,
+            EditingContext::Document(document) => {
+                document.undo_edit(cx, redo, CommandSource::Keyboard)
+            },
         }
     }
 
