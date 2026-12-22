@@ -18,7 +18,7 @@ use servo::{
 };
 use url::Url;
 
-use crate::parser::location_bar_input_to_url;
+use crate::parser::typed_url;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand, WebViewCollection};
 
 // This should vary by zoom level and maybe actual text size (focused or under cursor)
@@ -348,15 +348,13 @@ impl ServoShellWindow {
             match event {
                 UserInterfaceCommand::Go(location) => {
                     self.set_needs_update();
-                    let Some(url) = location_bar_input_to_url(
-                        &location.clone(),
-                        &state.servoshell_preferences.searchpage,
-                    ) else {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let Ok(url) = typed_url(&location, &cwd) else {
                         warn!("failed to parse location");
                         break;
                     };
                     if let Some(active_webview) = self.active_webview() {
-                        active_webview.load(url.into_url());
+                        active_webview.load(url);
                     }
                 },
                 UserInterfaceCommand::Back => {

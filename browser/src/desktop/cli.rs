@@ -42,6 +42,11 @@ pub fn main() {
 
     crate::init_tracing(servoshell_preferences.tracing_filter.as_deref());
 
+    // Before anything reads an address: the settings file may name another search engine.
+    if let Some(engine) = meow_profile::settings::load().search {
+        meow_nav::set_search_url(engine);
+    }
+
     let event_loop = match servoshell_preferences.headless {
         true => ServoShellEventLoop::headless(),
         false => ServoShellEventLoop::headed(),

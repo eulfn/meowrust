@@ -80,6 +80,9 @@ pub struct Gui {
     /// Whether the location has been edited by the user without clicking Go.
     location_dirty: bool,
 
+    /// Whether the address row is to get the keyboard in the next update.
+    focus_location: bool,
+
     /// The [`LoadStatus`] of the active `WebView`.
     load_status: LoadStatus,
 
@@ -282,6 +285,7 @@ impl Gui {
             toolbar_height: Default::default(),
             location: initial_url.to_string(),
             location_dirty: false,
+            focus_location: false,
             load_status: LoadStatus::Complete,
             status_text: None,
             tooltip: None,
@@ -302,6 +306,12 @@ impl Gui {
     /// See [`webview_widget_focused`](#structfield.webview_widget_focused)
     pub(crate) fn set_webview_widget_focused(&mut self, focused: bool) {
         self.webview_widget_focused = focused;
+    }
+
+    /// The address row's shortcut, pressed while the page has the keyboard: only the window sees it then.
+    pub(crate) fn focus_location(&mut self) {
+        self.focus_location = true;
+        self.webview_widget_focused = false;
     }
 
     pub(crate) fn on_window_event(
@@ -433,6 +443,7 @@ impl Gui {
             toolbar_height,
             location,
             location_dirty,
+            focus_location,
             favicon_textures,
             ..
         } = self;
@@ -543,14 +554,16 @@ impl Gui {
                                         *location_dirty = true;
                                     }
                                     // Handle adddress bar shortcut.
-                                    if ui.input(|i| {
-                                        if cfg!(target_os = "macos") {
-                                            i.clone().consume_key(Modifiers::COMMAND, Key::L)
-                                        } else {
-                                            i.clone().consume_key(Modifiers::COMMAND, Key::L)
-                                                || i.clone().consume_key(Modifiers::ALT, Key::D)
-                                        }
-                                    }) {
+                                    if std::mem::take(focus_location)
+                                        || ui.input(|i| {
+                                            if cfg!(target_os = "macos") {
+                                                i.clone().consume_key(Modifiers::COMMAND, Key::L)
+                                            } else {
+                                                i.clone().consume_key(Modifiers::COMMAND, Key::L)
+                                                    || i.clone().consume_key(Modifiers::ALT, Key::D)
+                                            }
+                                        })
+                                    {
                                         // The focus request immediately makes gained_focus return true.
                                         location_field.request_focus();
                                     }
