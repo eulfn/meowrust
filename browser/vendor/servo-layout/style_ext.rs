@@ -925,6 +925,11 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
+        // meowrust: what lies over a picture is placed from it.
+        if fragment_flags.contains(FragmentFlags::IS_REPLACED) {
+            return true;
+        }
+
         // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
         // > If any non-initial value of a property would cause the element to
         // > generate a containing block for absolutely positioned elements, specifying that property in

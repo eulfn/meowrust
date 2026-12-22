@@ -445,6 +445,13 @@ svg > * {
   display: none;
 }
 
+/* meowrust: HTML in a drawing lies over the picture. */
+svg > foreignObject {
+  display: block;
+  position: absolute;
+  overflow: hidden;
+}
+
 *|*::-servo-anonymous-box {
   unicode-bidi: inherit;
   direction: inherit;
