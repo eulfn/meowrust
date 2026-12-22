@@ -543,6 +543,14 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         "<p>o</p><p>ne</p> 1.0:0 | <p>one</p> 0.0:1 | <p>o</p><p>ne</p> 1.0:0"
     );
     assert_eq!(
+        edit("'<p>on<b>e</b></p>', 0, 2", "enter ^z"),
+        "<p>on</p><p><b>e</b></p> 1.0.0:0 | <p>on<b>e</b></p> 0.0:2"
+    );
+    assert_eq!(
+        edit("'<p>one</p>', 0, 3", "enter ^z"),
+        "<p>one</p><p><br></p> 1:0 | <p>one</p> 0.0:3"
+    );
+    assert_eq!(
         edit("'<p>one</p><p>two</p>', 1, 0", "back ^z ^y"),
         "<p>onetwo</p> 0.0:3 | <p>one</p><p>two</p> 1.0:0 | <p>onetwo</p> 0.0:3"
     );

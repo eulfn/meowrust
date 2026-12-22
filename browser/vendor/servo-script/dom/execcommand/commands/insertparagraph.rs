@@ -440,7 +440,16 @@ pub(crate) fn execute_insert_paragraph_command(
         }
     }
     // Step 34. Call collapse(new container, 0) on the context object's selection.
-    let _ = selection.Collapse(cx, Some(&new_container_node), 0);
+    //
+    // meowrust: if it begins with a text, at the start of that, as in other browsers.
+    let first_leaf = new_container_node
+        .traverse_preorder(ShadowIncluding::No)
+        .find(|node| node.children_count() == 0);
+    let start = match first_leaf {
+        Some(leaf) if leaf.is::<Text>() && leaf.is_editable(cx) => leaf,
+        _ => new_container_node,
+    };
+    let _ = selection.Collapse(cx, Some(&start), 0);
     // Step 35. Return true.
     true
 }
