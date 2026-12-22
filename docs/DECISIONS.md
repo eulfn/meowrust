@@ -7277,3 +7277,14 @@ a core before, 15 to 16 % with the shorter step alone, 10 % with both. Largest j
 
 Verify: `browser/tests/media_source.rs` asks for the time during one second and wants ten different ones; it got two before.
 Date: 2026-12-22.
+
+## D598: A file is sent again after a redirect
+
+A site can answer an upload with 307 or 308: send it to this other address. Bytes in memory went there; a file from the disk, or a
+piece of one, did not, and the page waited for ever. The script now makes a new stream of the same file and sends it like the first
+time. The second way of sending, for redirects only, is gone.
+
+Not covered: a stream the page made itself. The standard forbids sending that twice, and the request fails.
+
+Verify: `browser/tests/uploads.rs` sends a file and a piece of one to an address that redirects, once and twice.
+Date: 2026-12-22.

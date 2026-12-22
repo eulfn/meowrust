@@ -58,7 +58,7 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   change, and with the page's colours (the same two files, and the list `drawings` in `dom/window/window.rs`; after servo PR
   50891) (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
   (`runtime/script_runtime.rs`). Tests: the same two files.
-  Also: a file as the body of a request (`fetch/body.rs`) and pieces of blobs, the page's side of D594
+  Also: a file as the body of a request (`fetch/body.rs`) and pieces of blobs, the page's side of D594; such a file is sent again after a redirect (D598)
   (`dom/globalscope/globalscope.rs`, `dom/file/blob.rs`). Upstream has the same faults. Test: `tests/uploads.rs`.
   Also: `MediaSource`, `SourceBuffer` and `SourceBufferList` (`dom/media/mediasource.rs`, `sourcebuffer.rs`,
   `sourcebufferlist.rs`, their files in `servo-script-bindings/webidls`), after servo PR 47269, with the calls in
