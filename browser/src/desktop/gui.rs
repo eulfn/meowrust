@@ -87,6 +87,9 @@ pub struct Gui {
 
     suggestions: Suggestions,
 
+    /// From where to where the tab in front was in the row when the row last went to it, and how wide the row was.
+    tab_in_view: Option<[i32; 3]>,
+
     /// Whether the page in front has a bookmark.
     bookmarked: bool,
 
@@ -326,6 +329,7 @@ impl Gui {
             location_dirty: false,
             followed: None,
             suggestions: Default::default(),
+            tab_in_view: None,
             bookmarked: false,
             focus_location: row_text(&initial_url).is_empty(),
             load_status: LoadStatus::Complete,
@@ -388,13 +392,14 @@ impl Gui {
     /// Draws a browser tab, checking for clicks and queues appropriate [`UserInterfaceCommand`]s.
     /// Using a custom widget here would've been nice, but it doesn't seem as though egui
     /// supports that, so we arrange multiple Widgets in a way that they look connected.
+    /// Gives the place of the tab in front.
     fn browser_tab(
         ui: &mut egui::Ui,
         window: &ServoShellWindow,
         index: usize,
         tab: &Tab,
         favicon_texture: Option<egui::load::SizedTexture>,
-    ) {
+    ) -> Option<egui::Rect> {
         let webviews = window.webview_collection();
         let title = match tab {
             Tab::Open(id, _) => webviews.get(*id).and_then(WebView::page_title),
@@ -474,6 +479,7 @@ impl Gui {
         };
         tab_frame.frame.fill = fill_color;
         tab_frame.end(ui);
+        active.then_some(response.rect)
     }
 
     /// Update the user interface, but do not paint the updated state.
@@ -493,6 +499,7 @@ impl Gui {
             location,
             location_dirty,
             followed,
+            tab_in_view,
             focus_location,
             favicon_textures,
             ..
@@ -686,13 +693,18 @@ impl Gui {
                                 ui.available_size(),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
+                                    let start = ui.min_rect().left();
+                                    let (mut in_front, mut is_last) = (None, false);
                                     for (index, tab) in window.tabs().iter().enumerate() {
                                         let favicon = match tab {
                                             Tab::Open(id, _) => favicon_textures.get(id),
                                             Tab::Saved(_) => None,
                                         };
                                         let favicon = favicon.map(|(_, favicon)| *favicon);
-                                        Self::browser_tab(ui, window, index, tab, favicon);
+                                        let place =
+                                            Self::browser_tab(ui, window, index, tab, favicon);
+                                        is_last = place.is_some();
+                                        in_front = in_front.or(place);
                                     }
 
                                     let new_tab_button = ui.add(Gui::toolbar_button("+"));
@@ -721,6 +733,25 @@ impl Gui {
                                                 TopLevelWebViewCreationRequest::WithUrl(url),
                                             ),
                                         );
+                                    }
+
+                                    // The row goes to the tab in front when that or the row has changed, and stays
+                                    // when the user scrolls it. The last tab takes the buttons beside it along.
+                                    if let Some(mut tab) = in_front {
+                                        if is_last {
+                                            tab = tab.union(new_window_button.rect);
+                                        }
+                                        let now = [
+                                            tab.left() - start,
+                                            tab.right() - start,
+                                            ui.clip_rect().width(),
+                                        ];
+                                        let now = Some(now.map(|at| at.round() as i32));
+                                        if *tab_in_view != now {
+                                            *tab_in_view = now;
+                                            let at_once = egui::style::ScrollAnimation::none();
+                                            ui.scroll_to_rect_animation(tab, None, at_once);
+                                        }
                                     }
                                 },
                             );

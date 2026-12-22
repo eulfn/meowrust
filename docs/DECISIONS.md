@@ -7251,3 +7251,15 @@ any `blob:` address (it did not before either).
 
 Verify: `browser/tests/uploads.rs`.
 Date: 2026-12-22.
+
+## D595: The tab in front can be seen
+
+With more tabs than fit, the row began at the first one, and the tab in front was outside it: after a start with the tabs of the
+last time, after Ctrl+T, and after changing tabs by key.
+
+The row goes to the tab in front when that tab changes its place or width, or the window its width. It stays where the user
+scrolled it. The last tab takes the two buttons beside it along, so that `+` can be pressed again.
+
+Verify: by hand, with a dozen tabs: start again, Ctrl+T, Ctrl+Page Down, scroll the row sideways, close a tab. There is no test: the
+toolbar needs a real window.
+Date: 2026-12-22.
