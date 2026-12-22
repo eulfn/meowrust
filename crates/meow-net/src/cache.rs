@@ -304,9 +304,10 @@ pub(crate) fn lookup(key: &Key) -> Lookup {
 
 /// Bring the saved copy of `key` in line with the one in memory. Off the cache's lock: it writes a file.
 fn save(key: &Key) {
-    // An accepted certificate is for this run only: what its server sent must not outlive it. A
-    // redirected response is never stored, so the key's own address is the server that answered.
-    if crate::accepted_host(&key.url) {
+    // An accepted certificate is for this run only: what its server sent must not outlive it, not even
+    // when the exception was dropped while the body was still arriving. A redirected response is never
+    // stored, so the key's own address is the server that answered.
+    if crate::ever_accepted(&key.url) {
         return disk_cache::remove(key);
     }
     match with(|c| c.saved(key)) {
