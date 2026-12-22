@@ -6308,12 +6308,23 @@ fn install<'js>(
     // back the whole serialised set after each change; a save past the quotas answers why, and the
     // prelude aborts the transaction with a `QuotaExceededError`. A document with no store (opaque
     // origin, no data directory) keeps its databases in memory only.
-    native!("idbLoad", |_c, d| {
-        let loaded = store_file(d.url(), persistent)
-            .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
-            .and_then(|(origin, path)| idb_disk::load(&path, &origin));
-        Ok::<_, Error>(loaded)
-    });
+    // A file that holds something but not this origin's text (a damaged byte, no rights, another
+    // origin) reads as no databases, so it is marked for the next save to keep aside.
+    {
+        let idb = idb.clone();
+        native!("idbLoad", |_c, d| {
+            let Some((origin, path)) = store_file(d.url(), persistent)
+                .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            else {
+                return Ok::<_, Error>(None);
+            };
+            let loaded = idb_disk::load(&path, &origin);
+            if loaded.is_none() && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                idb.borrow_mut().mark_damaged(path);
+            }
+            Ok(loaded)
+        });
+    }
     {
         let idb = idb.clone();
         native!("idbSave", |_c, d, text: String| {

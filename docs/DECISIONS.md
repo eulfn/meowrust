@@ -6745,3 +6745,27 @@ window, the early device is thrown away.
 Verify: `tests/gpu_drivers.rs` for the choice; by hand, a sandbox with the GPU listed and its device absent, where
 the restart draws with the software renderer as before; the window proof, `tests/failure_paths.rs` (no adapter, no compositor) and `tests/window_path.rs`.
 Date: 2026-12-22.
+
+## D573: A cookie file or a site's databases that cannot be read are kept aside, not written over
+
+Why: a cookie file with one damaged byte, a damaged header, no read rights or a size over the limit was
+logged and then replaced by the next save, so every saved login in it was gone with no copy left; a
+test asked for exactly that. `indexedDB` had the same hole one step earlier than its `.bad` rule: a file
+that was not UTF-8, could not be opened or named another origin read as "no databases", was never
+marked as damaged, and the site's next write replaced it.
+
+How: `load_cookies` sends every file it cannot use, except an empty one, through one `set_aside`, which
+uses the three backup slots that were there for files of another version. When no slot is free, or the
+rename fails, the file stays and this run saves no cookies, as it already did for another version's
+file. This replaces the part of D529 that kept a non-cookie file out of the backup slots: there was one
+slot then, and an existing backup is still never replaced. The native `idbLoad` marks a file that holds
+something but gives no text for this origin, so the next save renames it to `.bad`.
+
+Not covered: `indexedDB` keeps one `.bad` file for each site, so a second damaged file is still written
+over while the first `.bad` is there. The damaged file is kept for a person; nothing repairs it.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs::a_corrupt_file_starts_an_empty_jar_and_is_set_aside`
+and `a_file_with_a_damaged_header_or_over_the_limit_is_set_aside`, and
+`crates/meow-js/tests/indexeddb_disk.rs::a_file_that_cannot_be_read_as_the_sites_text_is_kept`. A file
+without read rights and a rename that fails have no test.
+Date: 2026-12-22.
