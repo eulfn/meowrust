@@ -411,6 +411,10 @@ impl HeadedWindow {
             return false;
         };
 
+        let focus_location = || {
+            self.gui.borrow_mut().focus_location();
+            window.set_needs_update();
+        };
         let mut handled = true;
         ShortcutMatcher::from_event(key_event.event.clone())
             .shortcut(CMD_OR_CONTROL, 'W', || {
@@ -483,6 +487,8 @@ impl HeadedWindow {
                     window.activate_webview_by_index((index + len - 1) % len);
                 }
             })
+            .shortcut(CMD_OR_CONTROL, 'L', focus_location)
+            .shortcut(Modifiers::ALT, 'D', focus_location)
             .shortcut(CMD_OR_CONTROL, 'T', || {
                 let url = Url::parse("servo:newtab")
                     .expect("Should be able to unconditionally parse 'servo:newtab' as URL");
