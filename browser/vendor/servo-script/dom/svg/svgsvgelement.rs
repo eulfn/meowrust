@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use atomic_refcell::AtomicRefCell;
@@ -13,13 +13,16 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use servo_arc::Arc as ServoArc;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
+use style::properties::{ComputedValues, LonghandId, PropertyDeclarationId};
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
+use style::values::generics::svg::SVGPaintKind;
 use style::values::specified::LengthPercentage;
-use style_traits::ParsingMode;
+use style_traits::{ParsingMode, ToCss};
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
@@ -51,6 +54,10 @@ pub(crate) struct SVGSVGElement {
     // on each layout and must be invalidated when the subtree changes.
     #[no_trace]
     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
+    /// meowrust: the styles that were written into it.
+    #[no_trace]
+    #[ignore_malloc_size_of = "They belong to the elements"]
+    serialized_styles: RefCell<Vec<ServoArc<ComputedValues>>>,
 }
 
 impl SVGSVGElement {
@@ -64,6 +71,7 @@ impl SVGSVGElement {
             uuid: Uuid::new_v4(),
             viewbox_ratio: Default::default(),
             cached_serialized_data_url: Default::default(),
+            serialized_styles: Default::default(),
         }
     }
 
@@ -102,6 +110,7 @@ impl SVGSVGElement {
             return;
         }
 
+        self.write_styles_into(cx, &cloned_node);
         self.process_use_elements(cx, &cloned_node);
         Self::leave_out_what_is_not_xml(cx, &cloned_node);
 
@@ -145,6 +154,129 @@ impl SVGSVGElement {
                 })
                 .is_some()
             {}
+        }
+    }
+
+    /// meowrust: the page's style sheets, variables and text colour do not reach the painter, which gets a file of its own. So
+    /// each element's style is written into its copy. After servo PR 50891.
+    /// shortcut: elements deeper than the children of `<svg>` have no style, since `servo.css` hides the children, and keep their
+    /// attributes only; take servo PR 50672 (it changes servo-layout) when drawings show that.
+    fn write_styles_into(&self, cx: &mut JSContext, copy: &Node) {
+        const PROPERTIES: [LonghandId; 20] = [
+            LonghandId::Color,
+            LonghandId::Fill,
+            LonghandId::FillOpacity,
+            LonghandId::FillRule,
+            LonghandId::Stroke,
+            LonghandId::StrokeWidth,
+            LonghandId::StrokeLinecap,
+            LonghandId::StrokeLinejoin,
+            LonghandId::StrokeDasharray,
+            LonghandId::StrokeDashoffset,
+            LonghandId::StrokeMiterlimit,
+            LonghandId::StrokeOpacity,
+            LonghandId::Visibility,
+            LonghandId::Opacity,
+            LonghandId::FontFamily,
+            LonghandId::FontSize,
+            LonghandId::FontStyle,
+            LonghandId::FontWeight,
+            LonghandId::LetterSpacing,
+            LonghandId::WordSpacing,
+        ];
+        *self.serialized_styles.borrow_mut() = self.styles();
+
+        let elements = self.upcast::<Node>().traverse_preorder(ShadowIncluding::No);
+        let copies: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
+        for (element, copy) in elements.zip(copies) {
+            let (Some(element), Some(copy)) =
+                (element.downcast::<Element>(), copy.downcast::<Element>())
+            else {
+                continue;
+            };
+            let Some(style) = element.style_without_reflow() else {
+                continue;
+            };
+            if *element.namespace() != ns!(svg) {
+                continue;
+            }
+            let mut written = copy
+                .get_string_attribute(&local_name!("style"))
+                .str()
+                .to_owned();
+            for property in PROPERTIES {
+                let name = property.name();
+                // The outer element's own is applied where the finished picture is drawn. A font named by an attribute is not in
+                // the style.
+                if property == LonghandId::Opacity && element.is::<SVGSVGElement>() ||
+                    (name.starts_with("font-") || name.ends_with("-spacing")) &&
+                        element.has_attribute(&LocalName::from(name))
+                {
+                    continue;
+                }
+                let paint = match property {
+                    LonghandId::Fill => Some(style.get_inherited_svg().fill.kind.clone()),
+                    LonghandId::Stroke => Some(style.get_inherited_svg().stroke.kind.clone()),
+                    _ => None,
+                };
+                // The painter knows only the old ways to write a colour.
+                let color = match paint {
+                    Some(SVGPaintKind::Color(color)) => Some(style.resolve_color(&color)),
+                    _ if property == LonghandId::Color => Some(style.get_inherited_text().color.clone()),
+                    _ => None,
+                };
+                let value = match color {
+                    Some(color) => color.into_srgb_legacy().to_css_string(),
+                    None => {
+                        let value = style
+                            .computed_value_to_string(PropertyDeclarationId::Longhand(property));
+                        // An address in full, where the painter looks for a name in the same file.
+                        match (value.strip_prefix("url("), value.rfind('#')) {
+                            (Some(_), Some(name)) => {
+                                format!("url({}", value[name..].replacen('"', "", 1))
+                            },
+                            (Some(_), None) => continue,
+                            _ => value,
+                        }
+                    },
+                };
+                if !value.is_empty() {
+                    // Not in front of the first one: the painter reads nothing after an empty entry.
+                    if !written.is_empty() && !written.trim_end().ends_with(';') {
+                        written.push(';');
+                    }
+                    written.push_str(&format!("{name}:{value};"));
+                }
+            }
+            copy.set_attribute(cx, &local_name!("style"), AttrValue::String(written));
+        }
+    }
+
+    fn styles(&self) -> Vec<ServoArc<ComputedValues>> {
+        self.upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+            .filter_map(|node| node.downcast::<Element>()?.style_without_reflow())
+            .collect()
+    }
+
+    /// meowrust: after a layout. A colour can change from outside, like that of an icon in a button under the mouse.
+    pub(crate) fn redraw_if_restyled(&self, cx: &mut JSContext) {
+        let old = self.cached_serialized_data_url.borrow().clone();
+        let styles = self.styles();
+        let same = {
+            let written = self.serialized_styles.borrow();
+            written.len() == styles.len() &&
+                written.iter().zip(&styles).all(|(a, b)| ServoArc::ptr_eq(a, b))
+        };
+        if same || old.is_none() {
+            return;
+        }
+        self.serialize_and_cache_subtree(cx);
+        let new = self.cached_serialized_data_url.borrow().clone();
+        if new != old {
+            *self.cached_serialized_data_url.borrow_mut() = old;
+            self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+            *self.cached_serialized_data_url.borrow_mut() = new;
         }
     }
 

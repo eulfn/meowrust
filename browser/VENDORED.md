@@ -46,5 +46,6 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   `tests/controls.rs`, `tests/headless.rs`.
   Also: the Cache API, in the page's memory (`dom/serviceworker/cache.rs`, `cachestorage.rs`, their files in
   `servo-script-bindings/webidls`, and `codegen/codegen.py` for a method named `match`); inline SVG with `xmlns` or with a later
-  change (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
+  change, and with the page's colours (the same two files, and the list `drawings` in `dom/window/window.rs`; after servo PR
+  50891) (`dom/svg/svgsvgelement.rs`, `svgelement.rs`); WebAssembly modules that never arrive end with their page
   (`runtime/script_runtime.rs`). Tests: the same two files.
