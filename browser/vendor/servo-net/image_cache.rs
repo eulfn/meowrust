@@ -912,6 +912,8 @@ impl ImageCacheImpl {
         }
         store.pending_loads.remove(&image_id);
         store.vector_images.remove(&image_id);
+        // The address goes with it. One that has only just changed to this look finds it by that, and has not been painted.
+        store.completed_loads.retain(|_, load| load.id != image_id);
         let sizes: Vec<_> = store
             .rasterized_vector_images
             .keys()
