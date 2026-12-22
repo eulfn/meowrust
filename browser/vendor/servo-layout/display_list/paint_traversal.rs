@@ -491,6 +491,17 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         box_fragment: &Arc<BoxFragment>,
     ) {
         for child in &box_fragment.children {
+            // meowrust: a box that is placed here, like HTML in a drawing, has its turn with the stacking contexts.
+            let has_its_own_turn = match child {
+                Fragment::LayoutRoot(root) => {
+                    root.inner_box_fragment().stacking_context_type().is_some()
+                },
+                Fragment::Box(child) => child.stacking_context_type().is_some(),
+                _ => false,
+            };
+            if has_its_own_turn {
+                continue;
+            }
             match child {
                 Fragment::LayoutRoot(layout_root_fragment) => {
                     self.traverse_stacking_container(

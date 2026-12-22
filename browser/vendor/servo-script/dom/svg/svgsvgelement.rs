@@ -23,6 +23,7 @@ use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::generics::svg::SVGPaintKind;
 use style::values::specified::LengthPercentage;
+use stylo_atoms::Atom;
 use style_traits::{ParsingMode, ToCss};
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
@@ -44,6 +45,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
 #[dom_struct]
@@ -61,6 +63,9 @@ pub(crate) struct SVGSVGElement {
     #[no_trace]
     #[ignore_malloc_size_of = "They belong to the elements"]
     serialized_styles: RefCell<Vec<ServoArc<ComputedValues>>>,
+    /// meowrust: names that the drawing uses and the page does not have, or not yet.
+    #[no_trace]
+    missing: RefCell<Vec<Atom>>,
 }
 
 impl SVGSVGElement {
@@ -75,6 +80,7 @@ impl SVGSVGElement {
             viewbox_ratio: Default::default(),
             cached_serialized_data_url: Default::default(),
             serialized_styles: Default::default(),
+            missing: Default::default(),
         }
     }
 
@@ -116,19 +122,67 @@ impl SVGSVGElement {
         self.write_styles_into(cx, &cloned_node);
         self.process_use_elements(cx, &cloned_node);
         Self::leave_out_what_is_not_xml(cx, &cloned_node);
+        self.take_out_html(cx, &cloned_node);
 
         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
             return;
         };
 
-        let xml_source: String = xml_source.into();
+        if let Some(url) = Self::data_url(xml_source.into()) {
+            *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url));
+        }
+    }
+
+    fn data_url(xml_source: String) -> Option<ServoUrl> {
         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
-        match ServoUrl::parse(&data_url) {
-            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
-            Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
+        ServoUrl::parse(&data_url)
+            .inspect_err(|error| error!("Unable to parse serialized SVG data url: {error}"))
+            .ok()
+    }
+
+    /// meowrust: HTML in a drawing (`<foreignObject>`) is not for the painter: servo-layout lays it over the picture. What its
+    /// `mask` names is made a picture of its own, which cuts out the box.
+    /// shortcut: the content lies above all of the drawing, and only direct children of `<svg>` are shown.
+    fn take_out_html(&self, cx: &mut JSContext, copy: &Node) {
+        let html = |node: &Node| {
+            let mut found: Vec<_> = node.children().filter_map(DomRoot::downcast::<SVGElement>).collect();
+            found.retain(|child| {
+                *child.upcast::<Element>().local_name() == local_name!("foreignObject")
+            });
+            found
         };
+        for html in html(copy) {
+            html.upcast::<Node>().remove_self(cx);
+        }
+        for html in html(self.upcast()) {
+            let value = |name| html.upcast::<Element>().get_string_attribute(&name).str().to_owned();
+            let number = |name| value(name).trim().parse::<f32>().ok().filter(|n| n.is_finite());
+            let mask = (|| {
+                let mask = value(local_name!("mask"));
+                let name = Self::name_in_url(&mask)?;
+                if self.missing.borrow().iter().any(|missing| **missing == *name) {
+                    return None;
+                }
+                let (w, h) = (number(local_name!("width"))?, number(local_name!("height"))?);
+                let x = number(local_name!("x")).unwrap_or_default();
+                let y = number(local_name!("y")).unwrap_or_default();
+                let rest = copy.xml_serialize(TraversalScope::ChildrenOnly(None)).ok()?;
+                Self::data_url(format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><defs>{}</defs><rect x="{x}" y="{y}" width="{w}" height="{h}" mask="url(#{name})"/></svg>"##,
+                    String::from(rest),
+                ))
+            })();
+            html.set_mask(cx.no_gc(), mask);
+        }
+    }
+
+    /// `name`, of `url(#name)`.
+    fn name_in_url(value: &str) -> Option<&str> {
+        let name = value.trim().strip_prefix("url(")?.strip_suffix(')')?;
+        let name = name.trim_matches(['"', '\'', ' ']).strip_prefix('#')?;
+        (!name.contains(['"', '&', '<'])).then_some(name)
     }
 
     /// meowrust: one fault in the XML and nothing is drawn. The serializer writes `xmlns` itself, so the page's own would be
@@ -264,6 +318,12 @@ impl SVGSVGElement {
 
     /// meowrust: after a layout. A colour can change from outside, like that of an icon in a button under the mouse.
     pub(crate) fn redraw_if_restyled(&self, cx: &mut JSContext) {
+        let document = self.owner_document();
+        let missing = self.missing.borrow().clone();
+        if missing.iter().any(|name| document.get_element_by_id(cx.no_gc(), name).is_some()) {
+            self.content_changed(cx.no_gc());
+            return;
+        }
         let old = self.cached_serialized_data_url.borrow().clone();
         let styles = self.styles();
         let same = {
@@ -297,19 +357,28 @@ impl SVGSVGElement {
     /// meowrust: parts of other drawings go into a `<defs>`, for they are not drawn by themselves. Each is brought in once: with a
     /// part that uses itself this went on until the memory was full.
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+        self.missing.borrow_mut().clear();
         let mut names = HashSet::new();
         let mut parts = vec![DomRoot::from_ref(root_node)];
         let mut looked_through = 0;
         while let Some(part) = parts.get(looked_through).cloned() {
             looked_through += 1;
             for node in part.traverse_preorder(ShadowIncluding::No) {
-                if let Some(element) = node.downcast::<Element>() &&
-                    element.local_name() == &local_name!("use") &&
-                    names.insert(String::from(
-                        element.get_string_attribute(&local_name!("href")),
-                    ))
-                {
-                    parts.extend(self.part_of_another_drawing(cx, element));
+                let Some(element) = node.downcast::<Element>() else {
+                    continue;
+                };
+                let mut used: Vec<Atom> = Vec::new();
+                if element.local_name() == &local_name!("use") {
+                    let href = element.get_string_attribute(&local_name!("href"));
+                    used.extend(href.str().strip_prefix("#").map(Atom::from));
+                }
+                // Masks too. Discord keeps those of all its avatars in one drawing.
+                let mask = element.get_string_attribute(&local_name!("mask"));
+                used.extend(Self::name_in_url(&mask.str()).map(Atom::from));
+                for name in used {
+                    if names.insert(name.clone()) {
+                        parts.extend(self.part_of_another_drawing(cx, name));
+                    }
                 }
             }
         }
@@ -331,16 +400,12 @@ impl SVGSVGElement {
         let _ = root_node.AppendChild(cx, defs.upcast());
     }
 
-    fn part_of_another_drawing(
-        &self,
-        cx: &mut JSContext,
-        use_element: &Element,
-    ) -> Option<DomRoot<Node>> {
-        let href = use_element.get_string_attribute(&local_name!("href"));
-        let id_string = href.str().strip_prefix("#").map(DOMString::from)?;
-
+    fn part_of_another_drawing(&self, cx: &mut JSContext, name: Atom) -> Option<DomRoot<Node>> {
         let document = self.upcast::<Node>().owner_doc();
-        let referenced_element = document.GetElementById(cx, id_string)?;
+        let Some(referenced_element) = document.get_element_by_id(cx.no_gc(), &name) else {
+            self.missing.borrow_mut().push(name);
+            return None;
+        };
         let referenced_node = referenced_element.upcast::<Node>();
 
         // Don't use this node if it doesn't have an `<svg>` ancestor.

@@ -4,7 +4,7 @@
 
 use app_units::Au;
 use atomic_refcell::AtomicRefCell;
-use layout_api::LayoutNode;
+use layout_api::{LayoutElement, LayoutNode};
 use malloc_size_of_derive::MallocSizeOf;
 use script::layout_dom::{ServoDangerousStyleElement, ServoLayoutNode};
 use servo_arc::Arc;
@@ -12,6 +12,7 @@ use style::context::SharedStyleContext;
 use style::logical_geometry::LogicalAxis;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
+use web_atoms::local_name;
 
 use crate::containing_block::{
     ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
@@ -26,7 +27,7 @@ use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
 use crate::geom::LogicalVec2;
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
-use crate::replaced::ReplacedContents;
+use crate::replaced::{ReplacedContentKind, ReplacedContents};
 use crate::sizing::{
     self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
     SizeConstraint,
@@ -204,8 +205,15 @@ impl IndependentFormattingContext {
 
                 // Some replaced elements can have inner widgets, e.g. `<video controls>`.
                 let node = node_and_style_info.node;
+                // meowrust: and HTML in a drawing lies over the picture.
+                let has_html = || {
+                    matches!(contents.kind, ReplacedContentKind::SVGElement { .. }) &&
+                        node.flat_tree_children()
+                            .filter_map(|child| child.as_element())
+                            .any(|child| *child.local_name() == local_name!("foreignObject"))
+                };
                 let should_make_widget = node.pseudo_element_chain().is_empty() &&
-                    node.is_root_of_user_agent_widget() &&
+                    (node.is_root_of_user_agent_widget() || has_html()) &&
                     !contents.is_content_replacement;
                 let widget = should_make_widget.then(|| {
                     Self::construct_for_widget(context, node_and_style_info, propagated_data)

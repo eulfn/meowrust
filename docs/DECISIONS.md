@@ -7344,3 +7344,24 @@ to them now. A drawing that gives no size of its own counts as large as its `vie
 Verify: `browser/tests/controls.rs`; by hand with `~/orch/lab/window/site/mask.html` and
 https://en.wikipedia.org (its icons are masks).
 Date: 2026-12-23.
+
+## D601: HTML inside a drawing (`<foreignObject>`) is laid over it
+
+Discord draws every avatar, server icon and the dots of someone typing as a picture or box in a `<foreignObject>` of an inline
+`<svg>`, cut round by a `<mask>` that often stands in another `<svg>` of the page. Servo hands inline drawings to a painter that
+knows no HTML, so all of these were blank.
+
+- The HTML is laid out by the page's own layout, as a box over the drawing, like the buttons of a video. It can be clicked,
+  selected and changed as any other. The painter gets the drawing without it.
+- What the `mask` attribute names becomes a small picture of its own and cuts the box out by the way of D600.
+- A mask, or a part for `<use>`, that the page does not have yet is looked for again after each layout: Discord adds its masks after
+  the avatars.
+- What is placed inside a drawing or a video is measured from that drawing or video, and has its turn with the other placed boxes
+  when the page is painted. It was painted a second time, without its mask, when nothing of the kind could be there.
+
+Limits: one unit of the drawing has to be one pixel, as with Discord. Only children of the `<svg>` itself are shown, not deeper
+ones. The HTML lies above all of the drawing, also above shapes that come after it. Its `x` and `y` are plain numbers, and a mask
+needs a `width` and `height` in plain numbers.
+
+Verify: `browser/tests/controls.rs`; by hand with `~/orch/lab/window/site/svg3.html`, box 12.
+Date: 2026-12-23.

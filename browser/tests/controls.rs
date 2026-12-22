@@ -68,9 +68,13 @@ body { color: color(srgb 0 1 0); --c: #0f0;
 <svg style='top:200px; left:300px' viewBox='0 0 20 3'><path d='M0 0h6v3H0z' fill='currentColor'/>
 <path d='M7 0h6v3H7z' fill='var(--c)'/><path d='M14 0h6v3h-6z' class='c'/></svg>
 <i style='top:200px; left:600px; background:#0f0; -webkit-mask:var(--m) 50px 0/100px 30px no-repeat'></i>
+<i style='top:200px; left:220.2px; width:40px; background:#0f0; mask:var(--m) 0 0/100% 100%'></i>
 <svg style='width:0; height:0'><g id='itself'><use href='#itself' /><path d='M0 0h5v5H0z'/></g>
 <g id='inner'><use href='#part' x='20' /></g></svg><svg style='width:0; height:0'><path id='part' d='M0 0h20v20H0z' fill='#0f0'/></svg>
-<svg style='top:200px; left:500px; width:40px' viewBox='0 0 40 30'><use href='#itself' x='99' /><use href='#inner' /></svg><script>
+<svg style='top:200px; left:500px; width:40px' viewBox='0 0 40 30'><use href='#itself' x='99' /><use href='#inner' /></svg>
+<svg style='top:213px; left:810px; width:80px; height:40px' viewBox='-10 0 80 40'><foreignObject x=0 y=0 width=40 height=40
+mask='url(#round)'><div style='height:40px; background:#00f'></div></foreignObject><rect x=45 y=0 width=20 height=20 fill='#f00'
+mask='url(#round)'/></svg><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -203,12 +207,22 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         colours(&[625, 675, 725, 775]),
         [white, [0, 255, 0], white, white]
     );
+    // One that may repeat and is just as large as its box, which at this place seems wider by a rounding error.
+    assert_eq!(colours(&[230, 250]), [[0, 255, 0], white]);
     ask("document.body.style.setProperty('--m', 'url(data:,)')");
     spin(500, &|| false);
     assert_eq!(colours(&[675]), [white]);
     ask("document.body.style.setProperty('--m', 'url(#a-mask-in-the-page)')");
     spin(500, &|| false);
     assert_eq!(colours(&[625, 675]), [[0, 255, 0]; 2]);
+
+    // A drawing with HTML in it, as Discord's avatars. Their mask is in another drawing, and comes later.
+    let (blue, red) = ([0, 0, 255], [255, 0, 0]);
+    assert_eq!(colours(&[824, 840]), [blue; 2]);
+    ask("document.body.insertAdjacentHTML('beforeend', `<svg style='width:0; height:0'><mask id=round
+        maskContentUnits=objectBoundingBox><circle fill=white cx=.5 cy=.5 r=.5 /></mask></svg>`)");
+    spin(500, &|| false);
+    assert_eq!(colours(&[824, 840, 866, 875]), [white, blue, white, red]);
 
     // Discord's module stops at the first of these that is not so.
     ask("(async () => {

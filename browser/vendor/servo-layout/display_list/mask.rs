@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use app_units::Au;
 use euclid::Size2D;
 use style::computed_values::mask_origin::single_value::T as Origin;
 use style::properties::ComputedValues;
@@ -68,8 +69,10 @@ impl DisplayListBuilder<'_> {
                     NaturalSizes::from_width_and_height(size.width, size.height),
                 );
                 placed.and_then(|placed| {
-                    let covers = placed.tile_size.width >= placed.bounds.width() &&
-                        placed.tile_size.height >= placed.bounds.height();
+                    // A far edge less a near one is not quite the size again: give it the smallest length of a layout.
+                    let slack = Au(1).to_f32_px();
+                    let covers = placed.tile_size.width + slack >= placed.bounds.width() &&
+                        placed.tile_size.height + slack >= placed.bounds.height();
                     if placed.repeat && !covers {
                         return Some(None);
                     }

@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use atomic_refcell::AtomicRefCell;
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
@@ -11,6 +12,7 @@ use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::ElementBinding::ScrollLogicalPosition;
 use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
 use script_bindings::str::DOMString;
+use servo_url::ServoUrl;
 use style::attr::AttrValue;
 use style::parser::ParserContext;
 use style::properties::{
@@ -38,7 +40,7 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::iterators::ShadowIncluding;
-use crate::dom::node::{ChildrenMutation, Node, NodeTraits};
+use crate::dom::node::{ChildrenMutation, Node, NodeDamage, NodeTraits};
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
@@ -52,6 +54,9 @@ pub(crate) struct SVGElement {
     element: Element,
     style_decl: MutNullableDom<CSSStyleDeclaration>,
     dataset: MutNullableDom<DOMStringMap>,
+    /// meowrust: the picture that cuts out a `<foreignObject>`: what its `mask` names.
+    #[no_trace]
+    mask: AtomicRefCell<Option<ServoUrl>>,
 }
 
 impl SVGElement {
@@ -73,6 +78,7 @@ impl SVGElement {
             element: Element::new_inherited_with_state(state, tag_name, ns!(svg), prefix, document),
             style_decl: Default::default(),
             dataset: Default::default(),
+            mask: Default::default(),
         }
     }
 
@@ -106,6 +112,14 @@ impl SVGElement {
             if let Some(svg) = ancestor.downcast::<SVGSVGElement>() {
                 svg.content_changed(no_gc);
             }
+        }
+    }
+
+    pub(crate) fn set_mask(&self, no_gc: &NoGC, mask: Option<ServoUrl>) {
+        if *self.mask.borrow() != mask {
+            *self.mask.borrow_mut() = mask;
+            self.as_element().dirty_presentational_hints();
+            self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
         }
     }
 }
@@ -416,6 +430,51 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             longhands::opacity::parse_declared,
             push,
         );
+
+        // meowrust: HTML in a drawing is a box over the picture.
+        // shortcut: one unit of the drawing is one pixel, and x and y are numbers; scale the box when a page needs it.
+        if *element.local_name() == local_name!("foreignObject") {
+            let number = |value: &str| value.trim().parse::<f32>().ok().filter(|n| n.is_finite());
+            let view_box = self
+                .upcast::<Node>()
+                .parent_node_ref()
+                .and_then(|parent| parent.downcast::<Element>())
+                .and_then(|svg| svg.get_attr_val_for_layout(&ns!(), &local_name!("viewBox")))
+                .unwrap_or_default();
+            let mut start = view_box
+                .split([' ', ','])
+                .filter(|part| !part.is_empty())
+                .map(|part| number(part).unwrap_or_default());
+            let mut place = |name: &str| {
+                let value = element.get_attr_val_for_layout(&ns!(), &LocalName::from(name));
+                let value = value.and_then(number).unwrap_or_default();
+                specified::Inset::LengthPercentage(specified::LengthPercentage::Length(
+                    specified::NoCalcLength::from_px(value - start.next().unwrap_or_default()),
+                ))
+            };
+            let (left, top) = (place("x"), place("y"));
+            push(PropertyDeclaration::Left(left));
+            push(PropertyDeclaration::Top(top));
+            self.parse_svg_attribute(
+                &parser_context,
+                "width",
+                longhands::width::parse_declared,
+                push,
+            );
+            self.parse_svg_attribute(
+                &parser_context,
+                "height",
+                longhands::height::parse_declared,
+                push,
+            );
+            if let Some(mask) = &*self.unsafe_get().mask.borrow() {
+                push(PropertyDeclaration::MaskImage(
+                    longhands::mask_image::SpecifiedValue(
+                        vec![specified::Image::for_cascade(mask.get_arc())].into(),
+                    ),
+                ));
+            }
+        }
 
         // Parse geometry attributes based on element type
         // <circle>: https://svgwg.org/svg2-draft/shapes.html#CircleElement
