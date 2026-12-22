@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
-use js::context::JSContext;
+use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::ElementBinding::ScrollLogicalPosition;
 use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
@@ -34,7 +34,8 @@ use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeTraits};
+use crate::dom::iterators::ShadowIncluding;
+use crate::dom::node::{ChildrenMutation, Node, NodeTraits};
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
@@ -92,7 +93,26 @@ impl SVGElement {
     }
 }
 
+impl SVGElement {
+    /// meowrust: an outer `<svg>` is drawn from a copy it keeps of all that is in it.
+    fn redraw_outer_svg(&self, no_gc: &NoGC) {
+        for ancestor in self
+            .upcast::<Node>()
+            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
+        {
+            if let Some(svg) = ancestor.downcast::<SVGSVGElement>() {
+                svg.content_changed(no_gc);
+            }
+        }
+    }
+}
+
 impl VirtualMethods for SVGElement {
+    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
+        self.super_type().unwrap().children_changed(cx, mutation);
+        self.redraw_outer_svg(cx.no_gc());
+    }
+
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.as_element() as &dyn VirtualMethods)
     }
@@ -106,6 +126,7 @@ impl VirtualMethods for SVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
+        self.redraw_outer_svg(cx.no_gc());
         let element = self.as_element();
         if let (&local_name!("nonce"), mutation) = (attr.local_name(), mutation) {
             match mutation {

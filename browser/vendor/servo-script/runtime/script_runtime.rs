@@ -16,6 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::os::raw::c_void;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::{os, ptr};
 
@@ -543,6 +544,22 @@ struct RuntimeCallbackData {
     #[no_trace]
     #[ignore_malloc_size_of = "ScriptThread measures its own memory itself."]
     script_thread: Option<Weak<ScriptThread>>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "A few pointers"]
+    engine_tasks: EngineTasks,
+}
+
+/// meowrust: what SpiderMonkey finished on another thread and we have not run yet, like a compiled WebAssembly module. `None`
+/// once the runtime ends. SpiderMonkey waits there until it has each of its tasks back, so one left in our queue, or a module
+/// that never arrives in full (Discord has one), kept the browser from ending.
+type EngineTasks = Arc<Mutex<Option<Vec<Runnable>>>>;
+
+#[expect(unsafe_code)]
+unsafe extern "C" {
+    /// `JS::Dispatchable::ReleaseFailedTask`, which mozjs does not pass on. A `DispatchablePointer` is one such pointer. Only
+    /// for the callback that SpiderMonkey dispatches with, because its lock is held there.
+    #[link_name = "_ZN2JS12Dispatchable17ReleaseFailedTaskEOSt10unique_ptrIS0_NS_12DeletePolicyIS0_EEE"]
+    fn release_failed_task(task: *mut DispatchablePointer);
 }
 
 #[derive(JSTraceable, MallocSizeOf)]
@@ -605,6 +622,7 @@ impl Runtime {
         let runtime_callback_data = Box::new(RuntimeCallbackData {
             script_event_loop_sender,
             script_thread: None,
+            engine_tasks: Arc::new(Mutex::new(Some(Vec::new()))),
         });
         let runtime_callback_data = Box::into_raw(runtime_callback_data);
 
@@ -659,22 +677,43 @@ impl Runtime {
             let Some(script_event_loop_sender) =
                 runtime_callback_data.script_event_loop_sender.as_ref()
             else {
+                unsafe { release_failed_task(dispatchable) };
                 return false;
             };
 
+            let engine_tasks = &runtime_callback_data.engine_tasks;
+            let taken = match &mut *engine_tasks.lock().unwrap() {
+                Some(waiting) => {
+                    waiting.push(Runnable(dispatchable));
+                    true
+                },
+                None => false,
+            };
+            if !taken {
+                unsafe { release_failed_task(dispatchable) };
+                return false;
+            }
+
+            // If this is not delivered any more, the task is still among the waiting ones when the runtime ends.
+            let waiting = engine_tasks.clone();
             let runnable = Runnable(dispatchable);
             let task = task!(dispatch_to_event_loop_message: move |cx| {
-                runnable.run(cx, Dispatchable_MaybeShuttingDown::NotShuttingDown);
+                let was_waiting = waiting.lock().unwrap().as_mut().is_some_and(|waiting| {
+                    let position = waiting.iter().position(|other| other.0 == runnable.0);
+                    position.map(|position| waiting.swap_remove(position)).is_some()
+                });
+                if was_waiting {
+                    runnable.run(cx, Dispatchable_MaybeShuttingDown::NotShuttingDown);
+                }
             });
 
-            script_event_loop_sender
-                .send(CommonScriptMsg::Task(
-                    ScriptThreadEventCategory::NetworkEvent,
-                    Box::new(task),
-                    None, /* pipeline_id */
-                    TaskSourceName::Networking,
-                ))
-                .is_ok()
+            let _ = script_event_loop_sender.send(CommonScriptMsg::Task(
+                ScriptThreadEventCategory::NetworkEvent,
+                Box::new(task),
+                None, /* pipeline_id */
+                TaskSourceName::Networking,
+            ));
+            true
         }
 
         if have_event_loop_sender {
@@ -874,6 +913,15 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // meowrust: from here on SpiderMonkey gets its tasks back at once. See `EngineTasks`.
+        let waiting = self.runtime_callback_data.engine_tasks.lock().unwrap().take();
+        for task in waiting.unwrap_or_default() {
+            task.run(self.rt.cx(), Dispatchable_MaybeShuttingDown::ShuttingDown);
+        }
+        for consumer in OPEN_STREAMS.take() {
+            StreamConsumer(consumer).stream_error(JSErrNum::JSMSG_WASM_ERROR_CONSUMING_RESPONSE);
+        }
+
         // Clear our main microtask_queue.
         job_queue_clear(self.rt.cx_no_gc());
 
@@ -903,6 +951,9 @@ fn in_range<T: PartialOrd + Copy>(val: T, min: T, max: T) -> Option<T> {
         Some(val)
     }
 }
+
+// meowrust: WebAssembly modules that are still arriving. They are ended with the runtime. See `EngineTasks`.
+thread_local!(static OPEN_STREAMS: RefCell<Vec<*mut JSStreamConsumer>> = const { RefCell::new(Vec::new()) });
 
 thread_local!(static MALLOC_SIZE_OF_OPS: Cell<*mut MallocSizeOfOps> = const { Cell::new(ptr::null_mut()) });
 
@@ -1225,17 +1276,28 @@ impl StreamConsumer {
     pub(crate) fn consume_chunk(&self, stream: &[u8]) -> bool {
         unsafe {
             let stream_ptr = stream.as_ptr();
-            StreamConsumerConsumeChunk(self.0, stream_ptr, stream.len())
+            let more = StreamConsumerConsumeChunk(self.0, stream_ptr, stream.len());
+            if !more {
+                self.closed();
+            }
+            more
         }
     }
 
+    /// meowrust: see `OPEN_STREAMS`.
+    fn closed(&self) {
+        OPEN_STREAMS.with_borrow_mut(|open| open.retain(|consumer| *consumer != self.0));
+    }
+
     pub(crate) fn stream_end(&self) {
+        self.closed();
         unsafe {
             StreamConsumerStreamEnd(self.0);
         }
     }
 
     pub(crate) fn stream_error(&self, error_code: JSErrNum) {
+        self.closed();
         unsafe {
             StreamConsumerStreamError(self.0, error_code as usize);
         }
@@ -1347,11 +1409,13 @@ unsafe extern "C" fn consume_stream(
             return true;
         };
         let consumer2 = StreamConsumer(consumer);
+        OPEN_STREAMS.with_borrow_mut(|open| open.push(consumer));
         let aborted = Rc::new(Cell::new(false));
         let aborted2 = aborted.clone();
         let reader = match body_stream.acquire_default_reader(cx) {
             Ok(reader) => reader,
             Err(error) => {
+                consumer2.closed();
                 throw_dom_exception(cx, &global, error);
                 return false;
             },
