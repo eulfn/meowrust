@@ -239,11 +239,12 @@ fn the_places_a_user_was_at_are_written_down_with_their_titles() {
 
 /// The history, the bookmarks and a new tab with bookmarks on it are for the user alone. The site is one without encryption:
 /// an encrypted one is refused anything else as mixed content, and so is this machine's own address. What is under
-/// `servo:` it can read, so it asks the right way.
+/// `servo:` it can read, so it asks the right way. The new tab was `servo:newtab` once, with the user's search address in it.
 #[test]
 fn a_website_cannot_read_the_browsers_own_pages() {
     const SPY: &str = r#"<!doctype html><script>
-        Promise.all(['meow://history', 'meow://bookmarks', 'meow://start', 'servo:config'].map(page =>
+        Promise.all(['meow://history', 'meow://bookmarks', 'meow://start', 'servo:newtab', 'resource:///newtab.html',
+             'servo:config'].map(page =>
             fetch(page).then(r => r.text()).then(t => t ? 'read' : 'empty', () => 'refused')
         )).then(said => {
             let script = document.createElement('script');
@@ -265,7 +266,10 @@ fn a_website_cannot_read_the_browsers_own_pages() {
     run_until(browser(&home).env("HOST_FILE", hosts).arg(site), || {
         saw().is_some()
     });
-    assert_eq!(saw().as_deref(), Some("/saw?refused-refused-refused-read"));
+    assert_eq!(
+        saw().as_deref(),
+        Some("/saw?refused-refused-refused-refused-refused-read")
+    );
     fs::remove_dir_all(&home).unwrap();
 }
 
