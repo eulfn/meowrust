@@ -243,6 +243,91 @@ fn a_fragment_navigation_glides() {
     assert!(y(&doc) > 3000.0, "{}", y(&doc));
 }
 
+/// A page 4000 px across with `#right` 3000 px in, no taller than its window, noting its `scroll`
+/// and `scrollend` the way the other pages do.
+fn wide_page(script: &str) -> PageDoc {
+    let html = format!(
+        "<!doctype html><body style=\"margin:0\"><p id=log style=\"margin:0\"></p>\
+         <div style=\"width:4000px;height:100px\"></div>\
+         <p id=right style=\"position:absolute;left:3000px;top:0;margin:0;width:40px;height:20px\">right</p>\
+         <script>\
+         function note(s) {{ var l = document.getElementById('log'); l.textContent += s; }}\
+         addEventListener('scroll', function () {{ note('s'); }});\
+         addEventListener('scrollend', function () {{ note('e'); }});\
+         {script}</script></body>"
+    );
+    let mut doc = build_page(&html, "http://example.com/wide.html", None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    doc
+}
+
+/// The viewport glide carries x as well: on a page 4000 px across, a fragment 3000 px in glides
+/// sideways over frames instead of jumping x while only y glides, and y does not move at all.
+#[test]
+fn a_fragment_navigation_glides_x_over_frames() {
+    let mut doc = wide_page("");
+    let url = meow_nav::Url::parse("http://example.com/wide.html#right").unwrap();
+    let t = Instant::now();
+    assert!(doc.glide_to_fragment(&url, true, t));
+    assert!(
+        doc.next_scroll_frame(t).is_some(),
+        "the fragment jumped x at once (x={}, y={})",
+        doc.viewport_scroll().x,
+        doc.viewport_scroll().y
+    );
+    let part = doc.viewport_scroll().x;
+    assert!(part > 0.0 && part < 2000.0, "{part}");
+    run_frames(&mut doc, t);
+    let done = doc.viewport_scroll().x;
+    assert!(done > 2000.0, "{done}");
+    assert_eq!(doc.viewport_scroll().y, 0.0);
+    assert!(log(&doc).ends_with("se"), "{}", log(&doc));
+}
+
+/// `scrollIntoView({ behavior: 'smooth' })` on a far-right element glides x the same way, and the
+/// element ends inside the window.
+#[test]
+fn a_smooth_scroll_into_view_glides_x_too() {
+    let mut doc = wide_page(
+        "setTimeout(function () { document.getElementById('right').scrollIntoView({ behavior: 'smooth' }); }, 0);",
+    );
+    let right = doc.get_element_by_id("right").expect("right");
+    doc.tick(Instant::now());
+    let t = Instant::now();
+    assert!(
+        doc.next_scroll_frame(t).is_some(),
+        "a smooth scrollIntoView did not glide x (x={})",
+        doc.viewport_scroll().x
+    );
+    let part = doc.viewport_scroll().x;
+    assert!(part > 0.0 && part < 2000.0, "{part}");
+    run_frames(&mut doc, t);
+    let left = doc.get_client_bounding_rect(right).expect("a box").x;
+    assert!(
+        (-1.0..800.0).contains(&left),
+        "the element ended {left} px across"
+    );
+    assert_eq!(log(&doc).matches('e').count(), 1, "{}", log(&doc));
+}
+
+/// A page that cannot scroll sideways: a smooth move to the left moves nothing, starts no glide,
+/// and fires no `scroll`/`scrollend` of its own.
+#[test]
+fn a_page_that_cannot_scroll_x_hears_no_x_move() {
+    let mut doc =
+        timed_page("setTimeout(function () { scrollTo({ left: 500, behavior: 'smooth' }); }, 0);");
+    doc.tick(Instant::now());
+    assert_eq!(doc.viewport_scroll().x, 0.0);
+    assert!(
+        doc.next_scroll_frame(Instant::now()).is_none(),
+        "an x move the page cannot make glided"
+    );
+    assert_eq!(log(&doc), "", "{}", log(&doc));
+}
+
 /// A page with a `#far` link near its top, its target 4000 px down. The link sits off the corner: a
 /// synthetic click lands on its top-left, which at (0, 0) is also on the zero-size script.
 fn link_page() -> PageDoc {

@@ -62,12 +62,14 @@
   completion is never spliced into the typed text. Long addresses do not scroll to keep the caret in
   view. While a page loads, a thin bar grows along the top (D357), and the stop button at the right end of
   the address row stops the load (D453). | minor | M3 A2 | open
-- **Smooth scrolling covers keys, scripts, fragments, line wheels and scroll boxes (D511, D513, D517, D534).**
+- **Smooth scrolling covers keys, scripts, fragments, line wheels and scroll boxes (D511, D513, D517, D534, D556).**
   The scroll keys, `scrollTo`/`scrollBy`/`scrollIntoView` with `behavior: 'smooth'` on the window or an element, a
   fragment navigation the window routes, a clicked or Enter-activated `#fragment` link and a wheel turned in lines
-  glide on the loop's frame clock and retarget mid-way (`crates/meow-shell/tests/smooth_scroll.rs`,
-  `crates/meow-shell/tests/box_scroll.rs`). A key with focus inside a scroll box glides the innermost box that can
-  still move that way, and `scrollIntoView` scrolls the innermost box around the element as well as the page.
+  glide on the loop's frame clock and retarget mid-way, both axes on one clock so a sideways move glides too
+  (`crates/meow-shell/tests/smooth_scroll.rs`, `crates/meow-shell/tests/box_scroll.rs`). A key with focus inside a scroll box glides the innermost box that can
+  still move that way, and `scrollIntoView` scrolls the innermost box around the element as well as the page; its
+  sideways move is the nearest alignment (`inline` is not read), and a `scroll` event still reports `scrollX: 0`
+  because `window.scrollX` is not there yet.
   `'instant'`, `'auto'`, the two-number form, `scrollTop`/`scrollLeft` and a wheel in pixels (a trackpad) jump. The
   page hears `scroll` while the viewport or a box moves and one `scrollend` when it stops, at the document or at the
   box (D535, `crates/meow-shell/tests/scroll_events.rs`); a scroll key's instant path (`PageDoc::scroll`, used by

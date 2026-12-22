@@ -6587,3 +6587,30 @@ Verify: `scripts/tests/decisions_check_selftest.sh` gained a copy with the first
 accepted), both refused naming that entry and GREEN after; the tree's own log passes with the new
 rule.
 Date: 2026-12-22.
+
+## D556: The viewport glide carries both axes
+
+Why: `PageDoc`'s glide (`glide_to`, `glide_from`, `glide_to_fragment`, `advance_scroll`,
+`next_scroll_frame`, `scroll_to`, `max_scroll`) held one `ScrollAnimator` for y and read and wrote only
+`viewport_scroll().y`, so a fragment link or `scrollIntoView` that moved the page sideways jumped x at
+once while y glided, and a horizontal-only fragment link did not glide at all.
+
+How: `PageDoc::glide` is a `Glide` — the pair of animators `BoxGlide` already was, renamed and shared
+by the viewport and the boxes: one `ScrollAnimator` per axis on one clock. `advance_scroll` samples
+both axes, `next_scroll_frame` takes the minimum over both axes of the viewport and every box,
+`glide_to`, `glide_from`, `scroll_to` and `scroll_to_xy` take and return `(x, y)`, and `max_scroll`
+returns an x/y pair asking Blitz's own clamp for each axis (`scroll_viewport_by(-MAX_SCROLL_OFFSET,
+0.0)` for x). `meow_js::ScrollRequest` carries `(x, y)`, so `scrollTo`, `scrollBy` and a smooth
+`scrollIntoView` move both axes through the same one-entry queue, and `scroll_into_view` aims x in the
+nearest alignment (`inline` is not read). `scroll_reported` and `scrolled` compare both axes, so a
+sideways-only move fires its `scroll` and a page that cannot scroll x fires none. No clamp, cap, loop
+or event ceiling changed: the same `MAX_SCROLL_OFFSET`, the same one sample per frame, the same one
+`scroll` per move and one `scrollend` per glide.
+
+Verify: `crates/meow-shell/tests/smooth_scroll.rs` — `a_fragment_navigation_glides_x_over_frames`,
+`a_smooth_scroll_into_view_glides_x_too` and `a_page_that_cannot_scroll_x_hears_no_x_move` were RED
+first (the fragment and the smooth `scrollIntoView` moved x at once) and GREEN after; the 13 tests
+already there stay green, as do `box_scroll`, `scroll_events`, `wheel_scroll`, `wheel_event`,
+`js_events`, `find_scroll`, `interaction`, `box_scroll_queue`, `viewport` and `prelude_apis`, with
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.

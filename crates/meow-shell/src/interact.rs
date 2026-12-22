@@ -1205,12 +1205,25 @@ pub fn apply_scroll(doc: &mut BaseDocument, scroll: Scroll, viewport_h: f64) {
 }
 
 /// Scroll the viewport so its top sits at `offset` (CSS px); Blitz clamps it to the document, so a
-/// history restore larger than the page now is stops at the page's end (D143).
+/// history restore larger than the page now is stops at the page's end. The sideways offset is kept
+/// where it stands.
 pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
-    let y = doc.viewport_scroll().y;
+    let x = doc.viewport_scroll().x;
+    scroll_to_xy(doc, x, offset);
+}
+
+/// Scroll the viewport so its top-left corner sits at `(x, y)` (CSS px), each axis held the way
+/// [`scroll_to`] holds y: Blitz's own clamp is what stops a move past the document's end.
+pub fn scroll_to_xy(doc: &mut BaseDocument, x: f64, y: f64) {
+    let here = doc.viewport_scroll();
     let bound = meow_js::MAX_SCROLL_OFFSET;
-    let wanted = offset.clamp(0.0, bound);
-    doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-bound, bound));
+    let wanted_x = x.clamp(0.0, bound);
+    let wanted_y = y.clamp(0.0, bound);
+    // `scroll_viewport_by`'s offsets are inverted, as `apply_scroll` writes them.
+    doc.scroll_viewport_by(
+        -(wanted_x - here.x).clamp(-bound, bound),
+        -(wanted_y - here.y).clamp(-bound, bound),
+    );
 }
 
 /// Whether `url` is a same-document fragment navigation, and if so scrolls the document on screen to
