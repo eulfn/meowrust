@@ -178,13 +178,14 @@ fn only_persistent_cookies_are_saved_and_the_save_is_debounced() {
     );
 }
 
-/// A file that is not a cookie file — garbage, or another format — is logged and ignored: the jar starts
-/// empty, the browser keeps working, and the next save writes a good file over it.
+/// A file that is not text is logged and set aside: the jar starts empty, the browser keeps working, the
+/// next save writes a good file, and the damaged one is still there for a person to recover.
 #[test]
-fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
+fn a_corrupt_file_starts_an_empty_jar_and_is_set_aside() {
     let _one = serialized();
     let dir = TmpDir::new("cookie-corrupt");
-    std::fs::write(dir.join(FILE), b"\xff\xfe not a cookie file\n\0\0\0").unwrap();
+    let damaged = b"\xff\xfe not a cookie file\n\0\0\0";
+    std::fs::write(dir.join(FILE), damaged).unwrap();
     let (base, seen) = serve_on("127.0.0.1", |path| {
         if path.starts_with("/corrupt-case/login") {
             ok("Set-Cookie: cc_keep=1; Path=/corrupt-case; Max-Age=3600\r\n")
@@ -201,6 +202,37 @@ fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
     let file = saved(&dir);
     assert!(file.starts_with("# meowrust cookies 2\n"), "{file:?}");
     assert!(file.contains("cc_keep=1"), "{file:?}");
+    assert_eq!(
+        std::fs::read(dir.join(format!("{FILE}.bak"))).unwrap_or_default(),
+        damaged,
+        "the damaged file was not kept"
+    );
+}
+
+/// One damaged letter in the header, or a file over the size limit, is not a reason to destroy the
+/// cookies in it: both are set aside like a file from another version.
+#[test]
+fn a_file_with_a_damaged_header_or_over_the_limit_is_set_aside() {
+    let _one = serialized();
+    let line = "127.0.0.1\t/\tkept=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let over_the_limit = format!(
+        "# meowrust cookies 2\n{}",
+        line.repeat((8 << 20) / line.len() + 1)
+    );
+    for original in [format!("# meowrvst cookies 2\n{line}"), over_the_limit] {
+        let dir = TmpDir::new("cookie-damaged");
+        std::fs::write(dir.join(FILE), &original).unwrap();
+        meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+        meow_net::save_cookies_now();
+        meow_net::set_cookie_dir(None);
+        assert!(
+            std::fs::read_to_string(dir.join(format!("{FILE}.bak")))
+                .is_ok_and(|kept| kept == original),
+            "a file of {} bytes was not kept",
+            original.len()
+        );
+        assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+    }
 }
 
 /// A file whose header this build does not know is set aside as `cookies.tsv.bak` before the next save

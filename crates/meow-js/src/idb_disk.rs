@@ -3,7 +3,7 @@
 //! origin, so a collision or a planted file is not another site's data). A save past the site's quota
 //! or the total is refused, and the transaction that asked for it aborts. The file is written at most
 //! once a second from [`crate::Js::tick`] and when the engine is dropped. A file the page could not
-//! parse is renamed to `<file>.bad` before the next save writes over it: the site has lost what it
+//! read or parse is renamed to `<file>.bad` before the next save writes over it: the site has lost what it
 //! stored, and the damaged bytes are the only copy left for a person to look at.
 
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ impl IdbDisk {
         self.pending = Some((path, origin, text));
     }
 
-    /// Remembers that `path` held bytes the prelude could not parse, so the next save keeps them
+    /// Remembers that `path` held something the page could not read or parse, so the next save keeps them
     /// instead of writing over the only copy a person could still recover.
     pub(crate) fn mark_damaged(&mut self, path: PathBuf) {
         self.damaged = Some(path);
@@ -95,7 +95,7 @@ impl IdbDisk {
                 Ok(kept) => {
                     self.damaged = None;
                     crate::to_stderr(&format!(
-                        "meow-js: indexedDB: the saved databases did not parse; the file is kept as {}",
+                        "meow-js: indexedDB: the saved databases could not be read; the file is kept as {}",
                         kept.display()
                     ));
                 }

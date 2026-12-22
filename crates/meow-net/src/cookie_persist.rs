@@ -24,21 +24,19 @@ pub const COOKIE_FILE: &str = "cookies.tsv";
 /// The first line written to a cookie file.
 const HEADER: &str = "# meowrust cookies 2";
 const LEGACY_HEADER: &str = "# meowrust cookies 1";
-/// What every version of the cookie file's header line starts with.
-const HEADER_PREFIX: &str = "# meowrust cookies ";
 
 /// The largest cookie file that is read at all. The jar's per-site caps bound what one site can save
 /// (180 cookies, 32 KiB), and this bounds how many sites a file can hand the jar at start-up; a bigger
 /// file is treated as corrupt rather than read in part.
 const MAX_COOKIE_FILE_BYTES: u64 = 8 << 20;
 
-/// How many other-version cookie files are kept beside the live one: `cookies.tsv.bak` first, then
+/// How many cookie files this build could not use are kept beside the live one: `cookies.tsv.bak` first, then
 /// `cookies.tsv.bak.1` and `cookies.tsv.bak.2` up to this many copies. Past it another file is only
 /// logged, so a run of them cannot grow the data home without bound.
 const KEPT_BACKUPS: u32 = 3;
 
 /// A free backup slot for `path`'s cookie file, oldest generation first: `cookies.tsv.bak`, then
-/// `cookies.tsv.bak.1`, `.bak.2` … so a second other-version file never replaces the first backup.
+/// `cookies.tsv.bak.1`, `.bak.2` … so a second unusable file never replaces the first backup.
 /// A `cookies.tsv.bak-<n>` an older build wrote counts as the same slot, so backups from both builds
 /// together stay within [`KEPT_BACKUPS`]. `None` when all [`KEPT_BACKUPS`] slots are taken.
 fn free_backup(path: &Path) -> Option<PathBuf> {
@@ -71,8 +69,8 @@ const MAX_AGE_CAP: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 struct Persist {
     dir: Option<PathBuf>,
     dirty: bool,
-    /// Another version's cookie file is still in place because every backup slot was taken, so this
-    /// run must not write over it: skipping the save keeps that build's cookies for recovery.
+    /// A cookie file this run could not use is still in place because it could not be set aside, so
+    /// this run must not write over it: skipping the save keeps those cookies for recovery.
     refused: bool,
 }
 
@@ -87,9 +85,9 @@ static SAVER: OnceLock<()> = OnceLock::new();
 /// Keep the shared jar's persistent cookies in `dir` (the profile's folder), or stop keeping them with
 /// `None`. The shell calls this once at startup, before any request: the file there is loaded into the
 /// jar now, expired cookies dropped and each site held to the jar's cap, and from then on a change is
-/// written back. A missing file is an empty jar; an unreadable or corrupt one is logged and the jar
-/// starts empty, and the next save replaces it. A file from another version of the cookie format that
-/// finds every backup slot taken is left in place and this run saves nothing over it.
+/// written back. A missing file is an empty jar; one that is unreadable, corrupt or from another version
+/// of the cookie format is set aside and the jar starts empty. When it cannot be set aside it is left in
+/// place and this run saves nothing over it.
 pub fn set_cookie_dir(dir: Option<PathBuf>) {
     let mut refused = false;
     if let Some(dir) = &dir {
@@ -254,65 +252,45 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
+/// Rename the cookie file this run cannot use to the next free slot beside it ([`free_backup`]), so the
+/// next save does not write over the only copy of those cookies. Returns whether the file is still in
+/// place, because every slot is taken or the rename failed: this run must then save nothing over it.
+fn set_aside(path: &Path, why: &str) -> bool {
+    let kept = match free_backup(path) {
+        Some(backup) => std::fs::rename(path, &backup)
+            .map(|()| backup)
+            .map_err(|err| err.to_string()),
+        None => Err(format!("{KEPT_BACKUPS} backups are already kept")),
+    };
+    let outcome = match kept {
+        Ok(backup) => format!("it is kept as {}", backup.display()),
+        Err(err) => format!("it could not be set aside ({err}), so this run saves no cookies"),
+    };
+    eprintln!(
+        "meow-net: cookie file {} {why}; {outcome}; starting with no saved cookies",
+        path.display()
+    );
+    path.exists()
+}
+
 /// Load `path` into `agent`'s jar and `order`: each live persistent cookie is filed under its own key,
 /// a site past the jar's count or byte cap gets no more, and an expired or session line is skipped. A
-/// missing file is nothing to load; one that is over [`MAX_COOKIE_FILE_BYTES`], not UTF-8 or has an
-/// unknown header is logged and nothing is loaded. A file whose header is another version of the
-/// cookie format (`# meowrust cookies <n>`) is first renamed to the next free slot beside it —
-/// [`COOKIE_FILE`]`.bak`, `.bak.1`, `.bak.2` — so a later build's cookies survive for recovery; an
-/// empty or non-cookie file is left to be replaced, and an existing backup is never overwritten.
-/// Returns whether another version's file was left in place because every backup slot was taken.
+/// missing or empty file is nothing to load. One that cannot be read, is over
+/// [`MAX_COOKIE_FILE_BYTES`], is not UTF-8 or has an unknown header loads nothing and goes through
+/// [`set_aside`]. Returns whether such a file is still in place.
 fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) -> bool {
     let text = match read_limited(path) {
         Ok(Some(text)) => text,
         Ok(None) => return false,
-        Err(why) => {
-            eprintln!(
-                "meow-net: cookie file {} {why}; starting with no saved cookies",
-                path.display()
-            );
-            return false;
-        }
+        Err(why) => return set_aside(path, &why),
     };
     let mut lines = text.lines();
     let legacy = match lines.next() {
         Some(HEADER) => false,
         Some(LEGACY_HEADER) => true,
-        _ => {
-            // A file from another version of the cookie format is set aside before it is replaced,
-            // so its cookies survive for recovery. An empty, truncated or non-cookie file is not
-            // worth a backup slot; an occupied slot is never overwritten.
-            let other_version = text
-                .lines()
-                .next()
-                .is_some_and(|line| line.starts_with(HEADER_PREFIX));
-            let mut left = false;
-            if other_version {
-                match free_backup(path) {
-                    Some(backup) => {
-                        if let Err(err) = std::fs::rename(path, &backup) {
-                            eprintln!(
-                                "meow-net: could not set cookie file {} aside as {}: {err}",
-                                path.display(),
-                                backup.display()
-                            );
-                        }
-                    }
-                    None => {
-                        left = true;
-                        eprintln!(
-                            "meow-net: cookie file {} is from another version, and {KEPT_BACKUPS} backups are already kept",
-                            path.display()
-                        );
-                    }
-                }
-            }
-            eprintln!(
-                "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",
-                path.display()
-            );
-            return left;
-        }
+        // An empty file holds no cookies to keep, so it is not worth a backup slot.
+        None => return false,
+        Some(_) => return set_aside(path, "is not a cookie file of this version"),
     };
     let now = cookie::time::OffsetDateTime::now_utc();
     // Per site: how many cookies and how many bytes of names and values this load filed.

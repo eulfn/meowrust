@@ -190,6 +190,30 @@ fn a_damaged_file_is_kept_beside_the_one_the_page_saves_next() {
     assert_eq!(run("http://a.test/four.html", READ), SAVED);
 }
 
+/// A file that is there but cannot be read as this site's text reads as no databases; the next save must
+/// keep it all the same.
+#[test]
+fn a_file_that_cannot_be_read_as_the_sites_text_is_kept() {
+    for damaged in [
+        &b"http://a.test\n{\"v\":1,\"dbs\":[\xff"[..],
+        b"http://a.tes\n{\"v\":1,\"dbs\":[]}",
+    ] {
+        let dir = storage("unreadable");
+        assert_eq!(run("http://a.test/one.html", WRITE), "saved");
+        let file = idb_file(&dir);
+        std::fs::write(&file, damaged).unwrap();
+
+        assert_eq!(run("http://a.test/two.html", WRITE), "saved");
+
+        assert_eq!(
+            std::fs::read(kept(&file)).unwrap_or_default(),
+            damaged,
+            "the file the page could not read was not kept"
+        );
+        assert_eq!(run("http://a.test/three.html", READ), SAVED);
+    }
+}
+
 #[test]
 fn a_clean_file_is_never_copied() {
     let dir = storage("clean");
