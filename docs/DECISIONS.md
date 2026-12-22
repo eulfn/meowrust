@@ -6676,7 +6676,8 @@ a response is one copy. One that varies on `Cookie` is kept only with an `ETag` 
 on `Accept`, `Referer` or `*` is still not kept.
 
 Private: files are 0600 in a 0700 folder, named by hashes, so a listing names no site; the address is inside.
-`no-store` never reaches the disk. Rejected: SQLite or one packed file (a crash or a full disk can take every
+`no-store` never reaches the disk, and neither does what a server under an accepted certificate
+sent: that acceptance is for one run. Rejected: SQLite or one packed file (a crash or a full disk can take every
 entry with it), and a writer thread (a write queued behind an invalidation would bring the old copy back).
 
 Ceiling: 256 MiB and 16,384 files, the longest unused deleted down to nine tenths; one file at most 16 MiB of
