@@ -70,3 +70,4 @@ strip = true
 servo-constellation = { path = "vendor/servo-constellation" }
 servo-media-gstreamer = { path = "vendor/servo-media-gstreamer" }
 servo-net = { path = "vendor/servo-net" }
+servo-script = { path = "vendor/servo-script" }
