@@ -7381,3 +7381,21 @@ own connection.
 
 Verify: `browser/tests/stopped_loads.rs`; by hand with `~/orch/lab/window/reload.sh`.
 Date: 2026-12-23.
+
+## D603: Undo in text fields
+
+Ctrl+Z did nothing. Servo has no undo.
+
+- Ctrl+Z goes one step back in an `<input>` or `<textarea>`, Ctrl+Shift+Z and Ctrl+Y go forward again. The selection comes back too.
+- A step is a word that was typed with the space or line break before it, a run of single deleted letters, a paste, a cut, or what an
+  input method wrote. Typing somewhere else begins the next step.
+- The page hears of it as of any other change: `beforeinput`, which can stop it, and `input`, with `historyUndo` and `historyRedo`. A
+  page that takes Ctrl+Z for itself in `keydown` keeps it.
+- When a page gives a field another text, its steps are forgotten, for they no longer fit the text.
+
+Each step keeps the whole text of the field: 200 steps or 4 MB at most, whichever comes first, and it goes with the field.
+
+Not covered: editable boxes (`contenteditable`), as Discord's message box is one; `document.execCommand('undo')`; an entry in a menu.
+
+Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/undo.sh`.
+Date: 2026-12-23.

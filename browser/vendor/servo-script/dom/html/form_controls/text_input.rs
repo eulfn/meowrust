@@ -120,6 +120,50 @@ pub(crate) struct SelectionState {
     direction: SelectionDirection,
 }
 
+/// meowrust: the text of a field and its selection, before a change.
+struct Step {
+    text: String,
+    edit_point: RopeIndex,
+    selection_origin: Option<RopeIndex>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    /// A letter that is typed. One after the other they are one step, and so are single letters that are deleted.
+    Letter,
+    Deletion,
+    Composition,
+    Other,
+}
+
+/// meowrust: what Ctrl+Z goes back to, and Ctrl+Y forward.
+#[derive(Default)]
+struct History {
+    back: Vec<Step>,
+    forward: Vec<Step>,
+    /// The last change, and where it left the cursor.
+    last: Option<(Change, RopeIndex)>,
+    /// How it was before a letter was selected to delete it.
+    before: Option<Step>,
+}
+
+impl History {
+    /// shortcut: each step keeps the whole text; keep the differences when long texts need more steps.
+    const STEPS: usize = 200;
+    const BYTES: usize = 4 << 20;
+
+    fn add(&mut self, step: Step) {
+        self.back.push(step);
+        let mut bytes = 0;
+        let kept = self.back.iter().rev().take(Self::STEPS).take_while(|step| {
+            bytes += step.text.len();
+            bytes <= Self::BYTES
+        });
+        let too_old = self.back.len() - kept.count();
+        self.back.drain(..too_old);
+    }
+}
+
 /// Encapsulated state for handling keyboard input in a single or multiline text input control.
 #[derive(JSTraceable, MallocSizeOf)]
 pub struct TextInput<T: ClipboardProvider> {
@@ -158,6 +202,10 @@ pub struct TextInput<T: ClipboardProvider> {
     pub(crate) previous_selection_range: Range<RopeIndex>,
     #[no_trace]
     pub(crate) selection_for_layout: Option<RangeAny<Utf32CodeUnits>>,
+
+    #[no_trace]
+    #[ignore_malloc_size_of = "It has a limit"]
+    history: History,
 }
 
 /// <https://www.w3.org/TR/input-events-2/#interface-InputEvent-Attributes>
@@ -170,6 +218,8 @@ pub enum InputEventType {
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    HistoryUndo,
+    HistoryRedo,
 }
 
 impl InputEventType {
@@ -182,6 +232,8 @@ impl InputEventType {
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            Self::HistoryUndo => "historyUndo",
+            Self::HistoryRedo => "historyRedo",
         }
     }
 
@@ -219,6 +271,7 @@ impl<T: ClipboardProvider> TextInput<T> {
             was_last_change_by_set_content: true,
             previous_selection_range: Default::default(),
             selection_for_layout: None,
+            history: Default::default(),
         }
     }
 
@@ -282,9 +335,63 @@ impl<T: ClipboardProvider> TextInput<T> {
                 EditingDirection::Forward => 1,
                 EditingDirection::Backward => -1,
             };
+            self.history.before = Some(self.step());
             self.modify_selection(amount, unit);
         }
-        self.delete_selection()
+        let deleted = self.delete_selection();
+        self.history.before = None;
+        deleted
+    }
+
+    fn step(&self) -> Step {
+        Step {
+            text: self.rope.contents(),
+            edit_point: self.edit_point,
+            selection_origin: self.selection_origin,
+        }
+    }
+
+    /// meowrust: called before each change of the text.
+    fn remember(&mut self, insert: &str) -> Change {
+        let selected = self.has_uncollapsed_selection();
+        let mut letters = insert.chars();
+        let letter = letters.next().filter(|_| letters.next().is_none());
+        let (step, change) = match (self.history.before.take(), letter) {
+            (Some(before), _) => (before, Change::Deletion),
+            (None, Some(_)) if !selected => (self.step(), Change::Letter),
+            _ => (self.step(), Change::Other),
+        };
+        // A space begins the next step, and the word after it belongs to it.
+        let goes_on = change != Change::Other &&
+            self.history.last == Some((change, step.edit_point)) &&
+            !letter.is_some_and(char::is_whitespace);
+        if !goes_on {
+            self.history.add(step);
+        }
+        self.history.forward.clear();
+        change
+    }
+
+    pub(crate) fn can_undo(&self, redo: bool) -> bool {
+        let History { back, forward, .. } = &self.history;
+        !(if redo { forward } else { back }).is_empty()
+    }
+
+    /// meowrust: goes one step back, or forward again.
+    pub(crate) fn undo(&mut self, redo: bool) {
+        let now = self.step();
+        let History { back, forward, last, .. } = &mut self.history;
+        let (from, to) = if redo { (forward, back) } else { (back, forward) };
+        let Some(step) = from.pop() else {
+            return;
+        };
+        to.push(now);
+        *last = None;
+        self.rope = Rope::new(step.text);
+        self.edit_point = step.edit_point;
+        self.selection_origin = step.selection_origin;
+        self.update_selection_direction();
+        self.was_last_change_by_set_content = false;
     }
 
     /// Insert a string at the current editing point or replace the selection if
@@ -420,6 +527,9 @@ impl<T: ClipboardProvider> TextInput<T> {
             &insert.str()
         };
         let string_to_insert = self.mode.normalize(string_to_insert);
+        // Nothing changes when a letter no longer fits.
+        let changes = !string_to_insert.is_empty() || self.has_uncollapsed_selection();
+        let change = changes.then(|| self.remember(&string_to_insert));
 
         let start = self.selection_start();
         let end = self.selection_end();
@@ -428,6 +538,9 @@ impl<T: ClipboardProvider> TextInput<T> {
         self.was_last_change_by_set_content = false;
         self.clear_selection();
         self.edit_point = end_index_of_insertion;
+        if let Some(change) = change {
+            self.history.last = Some((change, self.edit_point));
+        }
     }
 
     pub fn modify_edit_point(&mut self, amount: isize, movement: RopeMovement) {
@@ -568,6 +681,7 @@ impl<T: ClipboardProvider> TextInput<T> {
                 KeyReaction::DispatchInput(Some(text), InputEventType::InsertCompositionText)
             },
             EditingAction::EndComposition(..) => {
+                self.history.last = None;
                 self.clear_selection();
                 KeyReaction::RedrawSelection
             },
@@ -604,7 +718,16 @@ impl<T: ClipboardProvider> TextInput<T> {
     fn insert_for_composition<S: Into<String>>(&mut self, insertion: S) {
         let start = self.selection_start_offset();
         let insertion = insertion.into();
+        // meowrust: all of a composition is one step.
+        let goes_on = matches!(self.history.last.take(), Some((Change::Composition, _)));
         self.insert(&insertion);
+        let changed = self.history.last.is_some();
+        if goes_on && changed {
+            self.history.back.pop();
+        }
+        if goes_on || changed {
+            self.history.last = Some((Change::Composition, self.edit_point));
+        }
         self.set_selection_range_utf8(
             start,
             start + Utf8CodeUnits(insertion.len() as u32),
@@ -716,7 +839,12 @@ impl<T: ClipboardProvider> TextInput<T> {
     /// Newline stripping only happens for incremental updates to the [`Rope`] as `<input>`
     /// elements currently need to store unsanitized values while being created.
     pub fn set_content(&mut self, content: DOMString) {
-        self.rope = Rope::new(content.str().replace("\r\n", "\n").replace("\r", "\n"));
+        let content = content.str().replace("\r\n", "\n").replace("\r", "\n");
+        // meowrust: some pages write back what stands there after each key.
+        if self.rope.contents() != content {
+            self.history = Default::default();
+        }
+        self.rope = Rope::new(content);
         self.was_last_change_by_set_content = true;
 
         self.edit_point = self.rope.normalize_index(self.edit_point());

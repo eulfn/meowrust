@@ -62,7 +62,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   `tests/uploads.rs`, `tests/downloads.rs`.
   Also: a `<select>` menu stays open at the first click and opens by key (`dom/html/form_controls/htmlselectelement.rs`), paste,
   cut and "select all" in editable boxes (`dom/document/editing.rs`), pages write the clipboard only after a click and never
-  read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`). Tests:
+  read it (`dom/clipboard/clipboard.rs`), an event stream that breaks off connects again (`dom/eventsource.rs`), undo in text
+  fields (D603, `dom/html/form_controls/text_input.rs` and `text_control.rs`, `dom/document/editing.rs`). Tests:
   `tests/controls.rs`, `tests/headless.rs`.
   Also: the Cache API, in the page's memory (`dom/serviceworker/cache.rs`, `cachestorage.rs`, their files in
   `servo-script-bindings/webidls`, and `codegen/codegen.py` for a method named `match`); inline SVG with `xmlns` or with a later
