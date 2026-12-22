@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use meowrust::USER_AGENT;
@@ -44,18 +45,26 @@ fn response(kind: &str, body: &str) -> String {
     )
 }
 
-/// Loads `address` in a new profile until it is done, and gives the profile's home and the picture taken.
+/// The browser without a window, with a profile in the folder `home`.
+fn browser(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_meowrust"));
+    command
+        .arg("--headless")
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"));
+    command
+}
+
+/// Loads `address` until it is done, and gives the profile's home and the picture taken.
 fn load(name: &str, address: &str) -> (PathBuf, PathBuf) {
     let home =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
     let picture = home.join("page.png");
-    let run = Command::new(env!("CARGO_BIN_EXE_meowrust"))
-        .args(["--headless", "-x", "-o"])
+    let run = browser(&home)
+        .args(["-x", "-o"])
         .arg(&picture)
         .arg(address)
-        .env("HOME", &home)
-        .env("XDG_DATA_HOME", home.join("data"))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&run.stderr);
@@ -143,5 +152,48 @@ fn a_script_that_breaks_off_does_not_run_and_is_not_kept() {
         paths[mark..].contains(&"/cut.js"),
         "the half came from the cache: {paths:?}"
     );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A browser that is killed has no time to save anything: what it is to keep must be on the disk already.
+#[test]
+fn a_login_outlives_a_kill_and_a_session_does_not() {
+    let (address, requests) = serve(|path| match path {
+        "/" => {
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: login=yes; Max-Age=3600\r\n\
+             Set-Cookie: visit=now\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+                .to_owned()
+        },
+        _ => response("text/html", "again"),
+    });
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kill-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let jar = home.join("data/meowrust/servo/cookie_jar.json");
+    let mut running = browser(&home).arg(&address).spawn().unwrap();
+    let start = Instant::now();
+    while !fs::read_to_string(&jar).is_ok_and(|jar| jar.contains("login"))
+        && start.elapsed() < Duration::from_secs(30)
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    running.kill().unwrap();
+    running.wait().unwrap();
+    let mode = fs::metadata(&jar).map(|jar| jar.permissions().mode() & 0o777);
+
+    load("kill", &format!("{address}again"));
+    let requests = requests.lock().unwrap();
+    let again = requests
+        .iter()
+        .find(|head| head.starts_with("GET /again"))
+        .unwrap();
+    let cookies = again
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("cookie:"));
+    assert_eq!(
+        cookies.and_then(|line| line.split_once(": ")).map(|c| c.1),
+        Some("login=yes"),
+        "{again}"
+    );
+    assert_eq!(mode.unwrap(), 0o600);
     fs::remove_dir_all(&home).unwrap();
 }

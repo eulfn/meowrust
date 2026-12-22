@@ -6,11 +6,13 @@
 
 use std::borrow::ToOwned;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, BufReader};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
@@ -159,6 +161,7 @@ pub fn new_core_resource_thread(
             let mut channel_manager = ResourceChannelManager {
                 resource_manager,
                 config_dir,
+                saved: Default::default(),
                 ca_certificates,
                 ignore_certificate_errors,
                 cancellation_listeners: Default::default(),
@@ -188,9 +191,44 @@ pub fn new_core_resource_thread(
 struct ResourceChannelManager {
     resource_manager: CoreResourceManager,
     config_dir: Option<PathBuf>,
+    saved: Arc<Mutex<SavedState>>,
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     cancellation_listeners: FxHashMap<RequestId, Weak<CancellationListener>>,
+}
+
+/// meowrust: the files in the profile that are to outlive a crash. Upstream writes them only when it closes in good
+/// order, so a kill signed the user out everywhere. It also wrote the passwords typed into a server's own login
+/// box, in the clear; those now end with the browser.
+#[derive(Default)]
+struct SavedState(HashMap<&'static str, Vec<u8>>);
+
+impl SavedState {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    /// Writes what changed since the last time. A write that fails leaves the old file as it was.
+    fn save(&mut self, config_dir: &Path, state: &HttpState) {
+        let cookies = serde_json::to_vec(&state.cookie_jar.read().persistent());
+        let hsts = serde_json::to_vec(&*state.hsts_list.read());
+        for (name, data) in [("cookie_jar.json", cookies), ("hsts_list.json", hsts)] {
+            let result = data.map_err(io::Error::from).and_then(|data| {
+                if self.0.get(name) != Some(&data) {
+                    let new = config_dir.join(format!("{name}.new"));
+                    let mut options = OpenOptions::new();
+                    options.write(true).create(true).truncate(true).mode(0o600);
+                    let mut file = options.open(&new)?;
+                    file.write_all(&data)?;
+                    file.sync_all()?;
+                    fs::rename(new, config_dir.join(name))?;
+                    self.0.insert(name, data);
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                log::error!("{name} is not saved: {error}");
+            }
+        }
+    }
 }
 
 /// This returns a tuple HttpState and a private HttpState.
@@ -200,9 +238,6 @@ fn create_http_states(
     ignore_certificate_errors: bool,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 ) -> (Arc<HttpState>, Arc<HttpState>) {
-    let auth_cache = config_dir
-        .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "auth_cache.json").ok())
-        .unwrap_or_default();
     let hsts_list = config_dir
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "hsts_list.json").ok())
         .unwrap_or_default();
@@ -214,7 +249,7 @@ fn create_http_states(
     let http_state = HttpState {
         hsts_list: RwLock::new(hsts_list),
         cookie_jar: RwLock::new(cookie_jar),
-        auth_cache: RwLock::new(auth_cache),
+        auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public),
@@ -265,6 +300,22 @@ impl ResourceChannelManager {
             self.ignore_certificate_errors,
             embedder_proxy,
         );
+
+        if let Some(config_dir) = self.config_dir.clone() {
+            let (saved, state) = (self.saved.clone(), Arc::downgrade(&public_http_state));
+            thread::Builder::new()
+                .name("SavedState".to_owned())
+                .spawn(move || {
+                    loop {
+                        thread::sleep(SavedState::EVERY);
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        saved.lock().save(&config_dir, &state);
+                    }
+                })
+                .expect("Thread spawning failed");
+        }
 
         let mut rx_set = GenericReceiverSet::new();
         let private_id = rx_set.add(private_receiver);
@@ -651,12 +702,7 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::Exit(sender) => {
                 if let Some(ref config_dir) = self.config_dir {
-                    let auth_cache = http_state.auth_cache.read();
-                    servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
-                    let jar = http_state.cookie_jar.read();
-                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
-                    let hsts = http_state.hsts_list.read();
-                    servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
+                    self.saved.lock().save(config_dir, http_state);
                 }
                 self.resource_manager.exit();
 

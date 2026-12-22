@@ -185,6 +185,20 @@ impl CookieStorage {
         }
     }
 
+    /// meowrust: what is written to disk. A cookie without a date ends with the browser.
+    pub fn persistent(&self) -> CookieStorage {
+        let mut cookies_map = self.cookies_map.clone();
+        for cookies in cookies_map.values_mut() {
+            cookies.retain(|cookie| cookie.persistent);
+        }
+        CookieStorage {
+            version: self.version,
+            cookies_map,
+            max_per_host: self.max_per_host,
+            listeners: HashMap::new(),
+        }
+    }
+
     pub fn clear_session_cookies(&mut self) {
         self.cookies_map
             .values_mut()

@@ -26,3 +26,6 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   half a script ran, `onload` fired, `fetch()` gave the half, and it could come back from the cache. A body without a
   length on HTTP/1 still ends with its connection. A page that breaks off still shows what arrived. Test:
   `a_script_that_breaks_off_does_not_run_and_is_not_kept`.
+  Also changed there: the cookies and the list of HTTPS-only sites are written every 5 seconds when they changed, not only
+  when the browser closes in good order; cookies without a date and the passwords of a server's own login box are not
+  written at all. Test: `a_login_outlives_a_kill_and_a_session_does_not`.

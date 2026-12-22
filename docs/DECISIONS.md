@@ -6871,3 +6871,20 @@ no test of its own. The error a developer sees names decompression, not the conn
 
 Verify: `browser/tests/headless.rs::a_script_that_breaks_off_does_not_run_and_is_not_kept`.
 Date: 2026-12-22.
+
+## D579: The browser on Servo saves its logins while it runs
+
+Why: Servo writes its cookies only when it closes in good order, so a crash or a kill signed the user out everywhere.
+It wrote them straight over the old file, so a full disk or a kill at that moment lost them all. The passwords typed
+into a server's own login box (HTTP authentication) went into a file too, in the clear.
+
+How: in the vendored `servo-net` a thread looks every 5 seconds whether the cookies or the list of HTTPS-only sites
+changed, and writes them to a new file (0600, synced) that then takes the old one's place. Closing does the same once
+more. As D441 has it for the older browser, a cookie without a date ends with the browser. HTTP passwords stay in memory.
+A private window's cookies are never written.
+
+Not covered: what a page set in the last 5 seconds before a kill. Two browsers on one profile still write over each
+other's cookies. Cookies are not encrypted; the folder is the user's alone (0700).
+
+Verify: `browser/tests/headless.rs::a_login_outlives_a_kill_and_a_session_does_not`.
+Date: 2026-12-22.
