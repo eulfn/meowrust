@@ -7000,3 +7000,33 @@ X, since the engine tells of a load only then; another address can be opened mea
 
 Verify: `browser/src/window.rs::stop`, by hand with `~/orch/lab/window/site/slow.html`.
 Date: 2026-12-22.
+
+## D586: Files are saved, and a site asks before it sends one by itself
+
+Why: Servo has no downloads. An answer it cannot show became a page "Unknown content type", and `Content-Disposition` was not
+looked at.
+
+How: `servo-net` is carried in `browser/vendor` already. Where an answer's headers are in and its body is not, it now asks the
+browser whether this is a file. If so the body goes to the browser part by part, over a channel with few places, so that a slow
+disk slows down the site and does not fill the memory. The tab gets an answer 204 that is not kept, which leaves it on its page.
+The transfer belongs to no tab: closing the tab or opening another address does not end it.
+
+- A file is what the site calls one (`attachment`), and in a tab also what the engine has no way to show, by the engine's own
+  list. A document inside a frame is not saved by itself.
+- Saving is the old browser's `save_stream`: a hidden name until the file is whole, a name of its own beside an older file, no
+  folders or leading dots in a name from the site. An unfinished file of a browser that is gone is removed at the next start.
+- A click, Enter or Space lets one file through, up to three saved up, so a page that starts its file some seconds after the
+  click works. Any other file waits in the row under the tabs for "Save", and nothing of it is on the disk until then. Ten
+  wait at the most; more are dropped. Files the user clicked for do not count, so a page cannot fill the row against them.
+- A tab that was opened for a file has no page and closes, unless it is the last one of its window. In any other the address
+  row goes back to the page's address: it must not name the file above a page that is not it.
+
+Rejected: writing in `main_fetch` from the channel that also fills the page (the whole file would be in memory, and closing the
+tab would cut it off). Asking about every file (nobody reads the tenth question).
+
+Not covered: `<a download>`, and files a page makes itself (`blob:`, `data:`), which open like any link. Going on after a break.
+A text file sent as `text/plain` that is none. An answer without a type. A download still running when the browser is closed is
+lost, without a question.
+
+Verify: `browser/tests/downloads.rs`; the row by hand with `~/orch/lab/window/site/files.html`.
+Date: 2026-12-22.

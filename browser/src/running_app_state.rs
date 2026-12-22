@@ -44,6 +44,7 @@ use url::Url;
     not(any(target_os = "android", target_env = "ohos"))
 ))]
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
+use crate::downloads;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
 use crate::session::SavedTabs;
 use crate::visits::Visits;
@@ -524,7 +525,26 @@ impl RunningAppState {
         if self.windows().iter().any(|window| window.needs_update()) {
             self.save_tabs();
         }
+        let news = downloads::news();
+        for tab in news.iter().flatten() {
+            let Some(webview) = self.webview_by_id(*tab) else {
+                continue;
+            };
+            let window = self.window_for_webview(&webview);
+            // Opened for a file, it has no page to show. Not the last one: its window would go too.
+            if webview.url().is_none() && window.webviews().len() > 1 {
+                window.close_webview(*tab);
+            } else if window.active_webview().as_ref() == Some(&webview) {
+                #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+                if let Some(headed) = window.platform_window().as_headed_window() {
+                    headed.show_page_address(&window);
+                }
+            }
+        }
         for window in self.windows.borrow().iter() {
+            if news.is_some() {
+                window.set_needs_repaint();
+            }
             window.update_and_request_repaint_if_necessary(self);
         }
 
@@ -560,6 +580,7 @@ impl RunningAppState {
         let last = self.windows().last().cloned();
         let window = self.focused_window().or(last);
         if let (Some(url), Some(window)) = (&address, window) {
+            downloads::clicked();
             let url = TopLevelWebViewCreationRequest::WithUrl(url.clone());
             window.create_and_activate_toplevel_webview(self.clone(), url);
             #[cfg(not(any(target_os = "android", target_env = "ohos")))]
