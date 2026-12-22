@@ -25,8 +25,8 @@ use dpi::PhysicalSize;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel, Vec2,
-    WidgetInfo, WidgetType,
+    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel,
+    Response, Vec2, WidgetInfo, WidgetType,
 };
 #[cfg(any(
     target_os = "windows",
@@ -60,6 +60,7 @@ use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
 use crate::desktop::suggestions::Suggestions;
 use crate::desktop::webview_widget::WebViewWidget;
 use crate::downloads;
+use crate::find::{self, Find};
 use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
@@ -95,6 +96,9 @@ pub struct Gui {
 
     /// Whether the address row is to get the keyboard in the next update.
     focus_location: bool,
+
+    /// The row for finding a text in the page, while it is open.
+    find: Option<Find>,
 
     /// The [`LoadStatus`] of the active `WebView`.
     load_status: LoadStatus,
@@ -166,6 +170,15 @@ pub(crate) fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
         format!("{}…", truncated)
     } else {
         input.to_string()
+    }
+}
+
+/// Selects all of a field's text, so that typing replaces it.
+pub(crate) fn select_all(field: &Response, text: &str) {
+    if let Some(mut state) = TextEditState::load(&field.ctx, field.id) {
+        let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.len()));
+        state.cursor.set_char_range(Some(all));
+        state.store(&field.ctx, field.id);
     }
 }
 
@@ -332,6 +345,7 @@ impl Gui {
             tab_in_view: None,
             bookmarked: false,
             focus_location: row_text(&initial_url).is_empty(),
+            find: None,
             load_status: LoadStatus::Complete,
             status_text: None,
             tooltip: None,
@@ -358,6 +372,11 @@ impl Gui {
     pub(crate) fn focus_location(&mut self) {
         self.focus_location = true;
         self.webview_widget_focused = false;
+    }
+
+    /// Opens the row for finding a text in the page, or goes back to it.
+    pub(crate) fn find(&mut self) {
+        self.find.get_or_insert_default().take_keyboard = true;
     }
 
     pub(crate) fn on_window_event(
@@ -645,16 +664,8 @@ impl Gui {
                                         location_field.request_focus();
                                     }
                                     // Select address bar text when it's focused (click or shortcut).
-                                    if location_field.gained_focus()
-                                        && let Some(mut state) =
-                                            TextEditState::load(ui.ctx(), location_id)
-                                    {
-                                        // Select the whole input.
-                                        state.cursor.set_char_range(Some(CCursorRange::two(
-                                            CCursor::new(0),
-                                            CCursor::new(location.len()),
-                                        )));
-                                        state.store(ui.ctx(), location_id);
+                                    if location_field.gained_focus() {
+                                        select_all(&location_field, location);
                                     }
                                     // Escape: the page's address is back, and the keys go to the page.
                                     if location_field.lost_focus()
@@ -759,7 +770,15 @@ impl Gui {
                 });
 
                 let bottom = downloads::show(ctx).unwrap_or(outer.response.rect.max.y);
-                *toolbar_height = Length::new(bottom);
+                let page = window.active_webview().zip(window.active_address());
+                let page = page.map(|(webview, (_, url))| (webview, url));
+                let was_open = self.find.is_some();
+                let found = find::show(ctx, &mut self.find, page, headed_window.repaint_later());
+                if was_open && self.find.is_none() {
+                    self.webview_widget_focused = true;
+                    window.set_needs_update();
+                }
+                *toolbar_height = Length::new(found.unwrap_or(bottom));
             } else {
                 *toolbar_height = Length::default();
             }
