@@ -415,6 +415,20 @@ impl std::error::Error for HandshakeRefusal {
     }
 }
 
+/// Every server accepted in this run, also after [`forget_certificates_under`] dropped its exception: what
+/// it sent before that may still be arriving or in memory, and must not reach the disk.
+static EVER_ACCEPTED: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
+
+/// Whether `url`'s server had its certificate accepted at any time in this run.
+fn ever_accepted(url: &str) -> bool {
+    server_of(url).is_some_and(|server| {
+        EVER_ACCEPTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&server)
+    })
+}
+
 /// Accept the certificate `fingerprint` for the server at `host`:`port`, until this process exits: the
 /// one the certificate page showed. What "Continue anyway" on that page asks for, and nothing else
 /// calls it. The fingerprint travels with the page, from the failure that filled it, so no other
@@ -423,6 +437,13 @@ pub fn accept_certificate(host: &str, port: u16, fingerprint: &[u8; 32]) {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         return;
+    }
+    {
+        let mut ever = EVER_ACCEPTED.lock().unwrap_or_else(|e| e.into_inner());
+        let server = (host.clone(), port);
+        if !ever.contains(&server) {
+            ever.push(server);
+        }
     }
     let mut accepted = ACCEPTED_CERTIFICATES
         .lock()
