@@ -343,7 +343,7 @@ impl Store {
         let time = now_secs();
         let _ = ensure_dir(dir);
         let typed = if typed { 1 } else { 0 };
-        let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), cell(title));
+        let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), title_cell(title));
         let result =
             open_private_append(&dir.join(file)).and_then(|mut f| f.write_all(line.as_bytes()));
         if let Err(e) = result {
@@ -384,7 +384,7 @@ impl Store {
         }
         records.push(Entry {
             url: stored.unwrap_or(url),
-            title: cell(title),
+            title: title_cell(title),
             time: now_secs(),
         });
         self.write_bookmarks(records);
@@ -851,6 +851,11 @@ fn same_address(entry: &str, text: &str, parsed: Option<&meow_nav::Url>) -> bool
     }
 }
 
+/// A page chooses its title and its length; the files here are to stay small whatever it chooses.
+fn title_cell(s: &str) -> String {
+    cell(&s.chars().take(meow_nav::TITLE_MAX).collect::<String>())
+}
+
 fn cell(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -983,6 +988,29 @@ mod tests {
         assert_eq!(mode(&dir), 0o700, "the profile directory is 0700");
         assert_eq!(mode(&dir.join(HISTORY_FILE)), 0o600);
         assert_eq!(mode(&dir.join(BOOKMARKS_FILE)), 0o600);
+    }
+
+    /// A page writes its own title, as long as it likes. One Ctrl+D on such a page deleted every other bookmark.
+    #[test]
+    fn a_long_title_costs_no_other_bookmark() {
+        let home = owned_home("long-title");
+        let store = Store::for_data_home(&home);
+        store.bookmark("https://a.test/", "a");
+        store.bookmark("https://b.test/", &"x".repeat(2 << 20));
+        assert!(store.is_bookmarked("https://a.test/"));
+        assert!(store.is_bookmarked("https://b.test/"));
+    }
+
+    #[test]
+    fn long_titles_do_not_fill_the_disk() {
+        let home = owned_home("long-titles");
+        let store = Store::for_data_home(&home);
+        for page in 1..=3 {
+            store.record_visit(&format!("https://a.test/{page}"), &"é".repeat(1 << 20));
+        }
+        let file = fs::metadata(home.join("meowrust").join(HISTORY_FILE)).unwrap();
+        assert!(file.len() < HISTORY_MAX_BYTES, "{} bytes", file.len());
+        assert_eq!(store.history().len(), 3);
     }
 
     /// An existing profile file keeps its mode: this is not a migration — an append never chmods — and a
