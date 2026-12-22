@@ -76,6 +76,7 @@ fn a_fetch_redirect_cannot_read_another_site_with_its_cookies() {
             method: "GET",
             headers: &[],
             body: None,
+            referrer_policy: Default::default(),
         },
     );
     let err = got.expect_err("a fetch() must not follow a redirect off its origin");

@@ -129,6 +129,7 @@ fn a_pages_own_fetch_is_refused_the_same_way() {
         method: "GET",
         headers: &[],
         body: None,
+        referrer_policy: Default::default(),
     };
     let err = meow_net::fetch_page("https://example.test/page", request)
         .expect_err("an http fetch() from an https page is mixed content");

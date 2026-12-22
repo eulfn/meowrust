@@ -2967,12 +2967,19 @@ impl Js {
                     let d = self.shared.borrow();
                     cross_origin_module(&d, base.as_ref(), id, &src)
                 };
+                let referrer = self.policy.borrow().referrer();
                 let spawned = thread::Builder::new()
                     .name("meow-js".into())
                     .spawn(move || {
                         tx.send(
-                            fetch(base.as_ref(), &src, integrity.as_deref(), cross_origin)
-                                .map(|(text, _)| text),
+                            fetch(
+                                base.as_ref(),
+                                &src,
+                                integrity.as_deref(),
+                                cross_origin,
+                                referrer,
+                            )
+                            .map(|(text, _)| text),
                         )
                         .ok();
                     });
@@ -6363,6 +6370,7 @@ fn install<'js>(
         let doc = doc.clone();
         let deadline = deadline.clone();
         let fetches = fetches.clone();
+        let policy = policy.clone();
         n.set(
             "fetchStart",
             Function::new(
@@ -6442,6 +6450,7 @@ fn install<'js>(
                     let (tx, rx) = std::sync::mpsc::channel();
                     let doc_url = base.to_string();
                     let target = target.to_string();
+                    let referrer_policy = policy.borrow().referrer();
                     let spawned =
                         std::thread::Builder::new()
                             .name("meow-fetch".into())
@@ -6457,6 +6466,7 @@ fn install<'js>(
                                     method: &method,
                                     headers: &headers,
                                     body,
+                                    referrer_policy,
                                 };
                                 // A cross-origin request carries no cookies whatever it asks;
                                 // `omit` keeps a same-origin one cookie-less too.
@@ -6834,6 +6844,8 @@ struct FetchShared {
     stop: AtomicBool,
     started: Instant,
     deadline: Duration,
+    /// The page's `Referrer-Policy`, which every fetch of the batch follows.
+    referrer: meow_net::ReferrerPolicy,
 }
 
 /// How many external scripts are fetched at once. A burst limit, not a thread limit: one connection
@@ -6846,6 +6858,7 @@ impl ScriptFetch {
     fn start(
         keys: Vec<(String, Option<String>, bool)>,
         base: Option<url::Url>,
+        referrer: meow_net::ReferrerPolicy,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let workers = SCRIPT_THREADS.min(keys.len());
@@ -6863,6 +6876,7 @@ impl ScriptFetch {
             // Read here, on the page's own thread: the workers cannot see a thread-local seam.
             budget: external_bytes_cap(),
             deadline: batch_deadline(),
+            referrer,
         });
         let list = Arc::new(keys.clone());
         for _ in 0..workers {
@@ -6922,8 +6936,13 @@ impl ScriptFetch {
                     None => match shared.refusal(at) {
                         Some(why) => Err(why),
                         None => {
-                            let result =
-                                fetch(self.base.as_ref(), src, integrity.as_deref(), *cross_origin);
+                            let result = fetch(
+                                self.base.as_ref(),
+                                src,
+                                integrity.as_deref(),
+                                *cross_origin,
+                                shared.referrer,
+                            );
                             if let Ok((_, size)) = &result {
                                 shared.bytes.fetch_add(*size, Ordering::Relaxed);
                             }
@@ -6982,7 +7001,13 @@ impl FetchShared {
             if self.stop.load(Ordering::Relaxed) || self.refusal(at).is_some() {
                 break;
             }
-            let result = fetch(base, src, integrity.as_deref(), *cross_origin);
+            let result = fetch(
+                base,
+                src,
+                integrity.as_deref(),
+                *cross_origin,
+                self.referrer,
+            );
             if let Ok((_, size)) = &result {
                 self.bytes.fetch_add(*size, Ordering::Relaxed);
             }
@@ -7045,7 +7070,10 @@ fn collect(
     if !keys.is_empty() {
         let job = match prefetched {
             Some(job) if job.keys == keys && job.base.as_ref() == base => job,
-            _ => ScriptFetch::start(keys, base.cloned(), None),
+            _ => {
+                let referrer = policy.map(|policy| policy.referrer()).unwrap_or_default();
+                ScriptFetch::start(keys, base.cloned(), referrer, None)
+            }
         };
         let (bodies, landed, fetched_bytes) = job.wait();
         spent = fetched_bytes;
@@ -7175,6 +7203,7 @@ fn fetch(
     src: &str,
     integrity: Option<&str>,
     cross_origin: bool,
+    referrer: meow_net::ReferrerPolicy,
 ) -> Result<(String, usize), String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
@@ -7182,10 +7211,12 @@ fn fetch(
     // A module on another origin is a CORS request: only an answer that allows this page is a
     // module, and that answer is the shared check page's `fetch()` makes.
     let bytes = if cross_origin {
-        modules::fetch_cors_bytes(base, &url, meow_net::MAX_BODY_BYTES)?
+        modules::fetch_cors_bytes(base, &url, meow_net::MAX_BODY_BYTES, referrer)?
     } else {
         match url.scheme() {
-            "http" | "https" => meow_net::fetch_for(base.as_str(), url.as_str()),
+            "http" | "https" => {
+                meow_net::fetch_for_with_referrer(base.as_str(), url.as_str(), referrer)
+            }
             "file" if base.scheme() == "file" => {
                 let path = url
                     .to_file_path()
@@ -7516,6 +7547,7 @@ impl Js {
             self.prefetch = Some(ScriptFetch::start(
                 keys,
                 self.base.clone(),
+                self.policy.borrow().referrer(),
                 Some(Arc::new(wake)),
             ));
         }

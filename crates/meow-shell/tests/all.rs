@@ -155,6 +155,8 @@ mod present_outcome;
 mod probe_b8_optgroup;
 #[path = "probe_b9_select_scope.rs"]
 mod probe_b9_select_scope;
+#[path = "referrer_policy.rs"]
+mod referrer_policy;
 #[path = "resize_event.rs"]
 mod resize_event;
 #[path = "samesite.rs"]

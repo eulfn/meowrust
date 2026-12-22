@@ -65,6 +65,8 @@ pub(crate) struct Hit {
     /// The stored `Content-Security-Policy`, for the same reason: a page served from this copy must
     /// run under the policy its response carried, or a reload would be the way around it.
     pub csp: Option<String>,
+    /// The stored `Referrer-Policy`, for the same reason.
+    pub referrer_policy: crate::ReferrerPolicy,
     /// The stored `Last-Modified`, for the same reason: a page served from this copy reports the date
     /// its response carried, and revalidation sends the same string. The cache keeps no other header.
     pub last_modified: Option<String>,
@@ -474,6 +476,7 @@ mod tests {
             content_type: None,
             content_disposition: None,
             csp: None,
+            referrer_policy: Default::default(),
             last_modified: None,
         }
     }

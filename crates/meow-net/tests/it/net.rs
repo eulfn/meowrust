@@ -334,6 +334,7 @@ fn fetch_page_keeps_a_404_as_a_response() {
             method: "GET",
             headers: &[],
             body: None,
+            referrer_policy: Default::default(),
         },
     )
     .unwrap();
@@ -358,6 +359,7 @@ fn fetch_page_refuses_a_get_with_a_body_and_an_unsupported_method() {
         method: "GET",
         headers: &[],
         body: Some(("text/plain", b"x")),
+        referrer_policy: Default::default(),
     };
     let get = meow_net::fetch_page(url, body).unwrap_err().to_string();
     assert!(get.contains("GET") && get.contains("body"), "{get}");
@@ -367,6 +369,7 @@ fn fetch_page_refuses_a_get_with_a_body_and_an_unsupported_method() {
         method: "PUT",
         headers: &[],
         body: None,
+        referrer_policy: Default::default(),
     };
     let unsupported = meow_net::fetch_page(url, put).unwrap_err().to_string();
     assert!(unsupported.contains("PUT"), "{unsupported}");
@@ -398,6 +401,7 @@ fn fetch_page_refuses_a_cross_origin_request_before_it_is_sent() {
             method: "GET",
             headers: &[],
             body: None,
+            referrer_policy: Default::default(),
         },
     )
     .expect_err("a cross-origin fetch()");

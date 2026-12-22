@@ -265,6 +265,17 @@ impl ReferrerPolicy {
             .next_back()
             .unwrap_or_default()
     }
+
+    /// The header token of this policy, which [`parse`](Self::parse) reads back.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::NoReferrer => "no-referrer",
+            Self::SameOrigin => "same-origin",
+            Self::Origin => "origin",
+            Self::OriginWhenCrossOrigin => "origin-when-cross-origin",
+            Self::StrictOriginWhenCrossOrigin => "strict-origin-when-cross-origin",
+        }
+    }
 }
 
 /// The `Referer` a request made from the page at `initiator` carries under `policy`: the value the
@@ -606,8 +617,7 @@ struct Route<'a> {
     /// The document whose request this is, if any: what its `Referer` is taken from. `None` for a
     /// typed URL; a sub-resource, a form POST and a `fetch()` all name their page.
     referrer: Option<&'a str>,
-    /// The policy the requesting page's `Referer` follows (`Referrer-Policy`). A sub-resource keeps
-    /// the default; a top-level navigation carries the page that started it.
+    /// The policy the requesting page's `Referer` follows (`Referrer-Policy`).
     referrer_policy: ReferrerPolicy,
     /// A form POST the document made: a top-level navigation, not a sub-resource. A cross-site hop runs
     /// on a fresh agent, and what its response sets is copied into the shared jar (RFC 6265bis 4.1.2.7:
@@ -832,6 +842,15 @@ impl<'a> Route<'a> {
 /// this.) Each redirect hop re-checks mixed content and re-picks the agent (D73), so a hop to another
 /// site carries no cookie.
 pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
+    fetch_for_with_referrer(doc_url, url, ReferrerPolicy::default())
+}
+
+/// [`fetch_for`], naming the document in `Referer` only as far as its `Referrer-Policy` allows.
+pub fn fetch_for_with_referrer(
+    doc_url: &str,
+    url: &str,
+    referrer_policy: ReferrerPolicy,
+) -> Result<Vec<u8>, NetError> {
     let first_party = site::same_site(Some(doc_url), url);
     get_final(
         agent(),
@@ -839,7 +858,10 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
         MAX_BODY_BYTES,
         Some(first_party),
         accept_for_url(url).value(),
-        Route::for_document(doc_url),
+        Route {
+            referrer_policy,
+            ..Route::for_document(doc_url)
+        },
     )
     .map(|(loaded, _)| loaded.bytes)
 }
@@ -1431,7 +1453,7 @@ pub struct Loaded {
     pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
-    /// it allows. A local file or a cache hit carries the default (no header).
+    /// it allows. A local file carries the default (no header).
     pub referrer_policy: ReferrerPolicy,
     /// The final response's `Refresh` header, as sent: the shell parses it with the meta-refresh
     /// parser (an HTTP `Refresh` is the same instruction as `<meta http-equiv=refresh>`).
@@ -1439,13 +1461,10 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// The policy this document's scripts must satisfy, or `None` when the response carried no
-    /// `Content-Security-Policy` and so nothing restricts them.
+    /// The policy this document's scripts and requests must satisfy, or `None` when the response
+    /// carried neither a `Content-Security-Policy` nor a `Referrer-Policy` that says something.
     pub fn script_policy(&self) -> Option<ScriptPolicy> {
-        self.csp
-            .as_deref()
-            .map(ScriptPolicy::parse)
-            .filter(|policy| policy.restricts())
+        ScriptPolicy::of_response(self.csp.as_deref(), self.referrer_policy)
     }
 }
 
@@ -1542,7 +1561,7 @@ pub struct FetchedDocument {
     pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
-    /// it allows (a cache hit has no header and the default).
+    /// it allows.
     pub referrer_policy: ReferrerPolicy,
     pub refresh: Option<String>,
     charset: Option<String>,
@@ -1570,10 +1589,7 @@ enum FetchedBody {
 impl FetchedDocument {
     /// The policy this document's scripts must satisfy, exactly as [`Loaded::script_policy`].
     pub fn script_policy(&self) -> Option<ScriptPolicy> {
-        self.csp
-            .as_deref()
-            .map(ScriptPolicy::parse)
-            .filter(|policy| policy.restricts())
+        ScriptPolicy::of_response(self.csp.as_deref(), self.referrer_policy)
     }
 
     /// The charset label the response's `Content-Type` named, if any: what [`decode`] needs when the
@@ -1654,6 +1670,7 @@ impl FetchedDocument {
                         content_type: loaded.content_type.clone(),
                         content_disposition: loaded.content_disposition.clone(),
                         csp: loaded.csp.clone(),
+                        referrer_policy: loaded.referrer_policy,
                         last_modified: loaded.last_modified.clone(),
                     };
                     cache::store(key, hit, meta);
@@ -2004,8 +2021,7 @@ fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedD
         // The stored copy carries the date its response did, so a reload does not report "now".
         last_modified: hit.last_modified,
         csp: hit.csp,
-        // The cache keeps no status and no headers: a hit carries no `Referrer-Policy`.
-        referrer_policy: ReferrerPolicy::default(),
+        referrer_policy: hit.referrer_policy,
         // The cache keeps no status and no headers: a hit carries no `Refresh`.
         refresh: None,
         charset: hit.charset,
@@ -2096,6 +2112,7 @@ pub fn seed_stale_copy(url: &str, final_url: &str, etag: &str, body: &[u8]) {
             content_type: Some("text/html".to_owned()),
             content_disposition: None,
             csp: None,
+            referrer_policy: ReferrerPolicy::default(),
             last_modified: None,
         },
         &cache::Meta {
@@ -2314,7 +2331,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             // The stored copy carries the date its response did, so a reload does not report "now".
             last_modified: hit.last_modified,
             csp: hit.csp,
-            referrer_policy: ReferrerPolicy::default(),
+            referrer_policy: hit.referrer_policy,
             // The cache keeps no status and no headers: a hit carries no `Refresh`.
             refresh: None,
         },
@@ -2341,6 +2358,9 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 pub struct ScriptPolicy {
     /// One entry per policy in the header. Empty means "nothing here restricts any resource".
     policies: Vec<Policy>,
+    /// The response's `Referrer-Policy`: what every request the document makes may say about it. Kept
+    /// here because this is what already travels from the response to each of those requests.
+    referrer: ReferrerPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2455,14 +2475,33 @@ impl ScriptPolicy {
                     || policy.connect_sources.is_some()
             })
             .collect();
-        Self { policies }
+        Self {
+            policies,
+            referrer: ReferrerPolicy::default(),
+        }
+    }
+
+    /// What a document's response headers say about the requests it makes, or `None` when they say
+    /// nothing: its `Content-Security-Policy` and its `Referrer-Policy`.
+    fn of_response(csp: Option<&str>, referrer: ReferrerPolicy) -> Option<Self> {
+        let policy = Self {
+            referrer,
+            ..csp.map(Self::parse).unwrap_or_default()
+        };
+        (policy != Self::default()).then_some(policy)
+    }
+
+    /// What a request the document makes may name in its `Referer`.
+    pub fn referrer(&self) -> ReferrerPolicy {
+        self.referrer
     }
 
     /// The intersection of two policies: every script must satisfy both. Used where a response header
     /// and a `<meta http-equiv="Content-Security-Policy">` both declare one; either side may be empty,
-    /// and an empty policy adds no restriction.
+    /// and an empty policy adds no restriction. The `Referrer-Policy` is the response's, `self`'s.
     pub fn intersect(&self, other: &Self) -> Self {
         Self {
+            referrer: self.referrer,
             policies: self
                 .policies
                 .iter()
@@ -4188,7 +4227,7 @@ struct Started {
     refresh: Option<String>,
     csp: Option<String>,
     /// The final response's `Referrer-Policy`, parsed: the next navigation started from this document
-    /// sends what it allows (a cache hit or a local file has no header and the default).
+    /// sends what it allows.
     referrer_policy: ReferrerPolicy,
     final_url: String,
     key: Option<cache::Key>,
@@ -4811,6 +4850,7 @@ fn send_once(
                     content_type: started.content_type.clone(),
                     content_disposition: started.content_disposition.clone(),
                     csp: started.csp.clone(),
+                    referrer_policy: started.referrer_policy,
                     last_modified: started.last_modified.clone(),
                 };
                 cache::store(key.clone(), hit, meta);
@@ -4949,6 +4989,8 @@ pub struct PageRequest<'a> {
     pub headers: &'a [(&'a str, &'a str)],
     /// `Some((content type, body))` for a POST with a body. A GET with one is refused.
     pub body: Option<(&'a str, &'a [u8])>,
+    /// The page's `Referrer-Policy`: what the request and its preflight may say about the page.
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// What a page's `fetch()` got back: the status and headers of the response, and its body with the
@@ -5050,6 +5092,10 @@ fn page_request(
     if let Some(origin) = &origin {
         headers.push(("origin", origin.as_str()));
     }
+    let route = Route {
+        referrer_policy: request.referrer_policy,
+        ..route
+    };
     // `None`: the HTTP cache (D40) keeps no status or headers, so a page's `fetch()` goes to the network
     // rather than be handed a body with nothing to report about it.
     send(
@@ -5174,7 +5220,7 @@ pub fn fetch_cors(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
     unsafe_names.sort();
     unsafe_names.dedup();
     if !unsafe_names.is_empty() {
-        cors_preflight(doc_url, &origin, url, request.method, &unsafe_names)?;
+        cors_preflight(doc_url, &origin, &request, &unsafe_names)?;
     }
     let named_accept = request
         .headers
@@ -5195,7 +5241,10 @@ pub fn fetch_cors(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         shape.headers(&headers),
         None,
         accept,
-        Route::for_cors(doc_url),
+        Route {
+            referrer_policy: request.referrer_policy,
+            ..Route::for_cors(doc_url)
+        },
     )?;
     // A redirect to yet another origin taints the request's origin to `null` (Fetch), so the answer
     // there must allow `*` or `null`.
@@ -5242,10 +5291,10 @@ pub fn fetch_cors(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
 fn cors_preflight(
     doc_url: &str,
     origin: &str,
-    url: &str,
-    method: &str,
+    request: &PageRequest<'_>,
     names: &[String],
 ) -> Result<(), NetError> {
+    let (url, method) = (request.url, request.method);
     let upgraded = hsts::upgrade(url);
     let target = upgraded.as_deref().unwrap_or(url);
     if let Some(why) = mixed_content_refusal(Some(doc_url), target) {
@@ -5255,8 +5304,10 @@ fn cors_preflight(
     let mut builder = agent
         .options(target)
         .header("origin", origin)
-        .header("access-control-request-method", method)
-        .header("referer", doc_url);
+        .header("access-control-request-method", method);
+    if let Some(referer) = referer_for(Some(doc_url), target, request.referrer_policy) {
+        builder = builder.header("referer", referer);
+    }
     if !names.is_empty() {
         builder = builder.header("access-control-request-headers", names.join(","));
     }
@@ -5621,6 +5672,7 @@ mod tests {
                 method: "GET",
                 headers: &[],
                 body: None,
+                referrer_policy: Default::default(),
             },
         );
         assert!(
@@ -6749,6 +6801,7 @@ mod tests {
                 content_type: Some("image/png".to_owned()),
                 content_disposition: None,
                 csp: None,
+                referrer_policy: ReferrerPolicy::default(),
                 last_modified: None,
             },
             &cache::Meta {
@@ -6808,6 +6861,7 @@ mod tests {
                 content_type: Some("image/png".to_owned()),
                 content_disposition: None,
                 csp: None,
+                referrer_policy: ReferrerPolicy::default(),
                 last_modified: None,
             },
             &cache::Meta {
@@ -6904,6 +6958,7 @@ mod tests {
                 content_type: Some("text/css".to_owned()),
                 content_disposition: None,
                 csp: None,
+                referrer_policy: ReferrerPolicy::default(),
                 last_modified: None,
             },
             &cache::Meta {
@@ -6937,6 +6992,7 @@ mod tests {
             content_type: None,
             content_disposition: None,
             csp: None,
+            referrer_policy: ReferrerPolicy::default(),
             last_modified: None,
         };
         let doc = "https://a.test/";
