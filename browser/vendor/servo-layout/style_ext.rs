@@ -730,6 +730,7 @@ impl ComputedValuesExt for ComputedValues {
             !effects.filter.0.is_empty() ||
             !effects.clip.is_auto() ||
             self.get_svg().clip_path != ClipPath::None ||
+            crate::display_list::has_mask(self) ||
             self.get_box().isolation == ComputedIsolation::Isolate ||
             effects.mix_blend_mode != ComputedMixBlendMode::Normal
         {
@@ -881,7 +882,7 @@ impl ComputedValuesExt for ComputedValues {
         // From <https://www.w3.org/TR/css-masking-1/#the-clip-path>
         // > A computed value of other than `none` results in the creation of a stacking context.
         // Note `will-change: clip-path` is handled above by `STACKING_CONTEXT_UNCONDITIONAL`.
-        if self.get_svg().clip_path != ClipPath::None {
+        if self.get_svg().clip_path != ClipPath::None || crate::display_list::has_mask(self) {
             return true;
         }
 

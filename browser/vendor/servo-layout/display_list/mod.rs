@@ -12,6 +12,7 @@ pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
 use fonts::{FontMetrics, ShapedTextSlice};
 use gradient::WebRenderGradient;
+pub(crate) use mask::has_mask;
 use layout_api::ReflowStatistics;
 use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
 use servo_arc::Arc as ServoArc;
@@ -75,6 +76,7 @@ mod clip;
 mod conversions;
 mod gradient;
 mod hit_test;
+mod mask;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
@@ -521,7 +523,8 @@ impl DisplayListBuilder<'_> {
                     effects.backdrop_filter.0.is_empty() &&
                     effects.opacity == 1.0 &&
                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
-                    style.get_svg().clip_path == ComputedClipPath::None
+                    style.get_svg().clip_path == ComputedClipPath::None &&
+                    !has_mask(&style)
                 {
                     return false;
                 }
@@ -562,6 +565,12 @@ impl DisplayListBuilder<'_> {
             clip_id => Some(self.clip_chain_id(clip_id)),
         };
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
+        let clip_chain_id = match &stacking_context.fragment {
+            StackingContextFragments::Fragment(fragment) => {
+                self.clip_with_mask(fragment, stacking_context, spatial_id, clip_chain_id)
+            },
+            StackingContextFragments::Root => clip_chain_id,
+        };
 
         self.wr().push_stacking_context(
             spatial_id,

@@ -7322,3 +7322,25 @@ Not covered: a `moov` that is not in the first bytes that arrive. Such a file pl
 
 Verify: `browser/tests/media_source.rs` jumps in `video.mp4` and looks for files left in the cache folder.
 Date: 2026-12-23.
+
+## D600: Boxes are cut out by a picture (`mask-image`)
+
+Many sites draw an icon as a coloured box that a picture cuts out (`background: currentColor; mask: url(icon.svg) center/contain
+no-repeat`). Servo's layout did nothing with the property, so each of these icons was a full square.
+
+- `servo-layout` 0.9.0 is carried in `browser/vendor` for this, in a commit of its own as it is on crates.io. New in it is
+  `display_list/mask.rs`: a box with a mask, and all that is in it, is painted through the painter's image mask. Where the
+  picture goes is worked out by the code for background pictures.
+- `webrender` 0.70.1, the painter, is carried too, for four lines in one shader. It took a mask's red for its strength, as
+  Firefox hands it grey pictures only. So a white icon worked and a black one hid the whole box. What counts now is how opaque
+  the picture is, as pages mean it. The other way was a grey copy of every mask picture, with rules for when to drop it.
+- A picture that is missing or still on its way hides the box, as the standard has it. So no icon shows up as a square first.
+- The style engine has the property behind a switch, `layout.css.masking.enabled`. It is on for every page.
+
+Limits: only the first layer counts, and only a picture that is not repeated over the box. A gradient, a repeated picture,
+`mask-clip`, `mask-mode` and a `<mask>` of the page (`url(#name)`) leave the box whole, as before, though `@supports` says yes
+to them now. A drawing that gives no size of its own counts as large as its `viewBox`, as it does for background pictures.
+
+Verify: `browser/tests/controls.rs`; by hand with `~/orch/lab/window/site/mask.html` and
+https://en.wikipedia.org (its icons are masks).
+Date: 2026-12-23.

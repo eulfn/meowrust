@@ -41,6 +41,10 @@ void pattern_vertex(PrimitiveInfo info) {
 vec4 pattern_fragment(vec4 color) {
     if (v_flags_mode == SHADER_MODE_TEXTURE) {
         vec4 texel = fs_sample_color0();
+        if (v_flags_is_mask != 0) {
+            // meowrust: a page's mask counts by how opaque it is. Upstream takes the red, since Firefox hands over grey pictures.
+            texel = texel.aaaa;
+        }
         color *= texel;
     }
 

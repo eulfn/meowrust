@@ -866,6 +866,9 @@ impl Layout for LayoutThread {
 
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
+        // meowrust: `mask-image` and its family, see `display_list/mask.rs`.
+        stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+
         // Let webrender know about this pipeline by sending an empty display list.
         config
             .paint_api
