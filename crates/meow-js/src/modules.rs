@@ -896,6 +896,27 @@ mod tests {
     }
 
     #[test]
+    fn the_scan_reads_a_module_without_semicolons() {
+        let far = "x ".repeat(2040);
+        let src = format!(
+            "export function f() {{ {far} }}\nimport a from './a.js'\nimport './b.js'\nexport * from './c.js'"
+        );
+        assert_eq!(static_imports(&src), ["./a.js", "./b.js", "./c.js"]);
+    }
+
+    #[test]
+    fn the_scan_stays_linear_on_a_module_that_never_ends_a_statement() {
+        for word in ["import ", "import from ", "import from \"", "import x from 'y' "] {
+            let src = word.repeat((2 << 20) / word.len());
+            let started = Instant::now();
+            let found = static_imports(&src).len();
+            let took = started.elapsed();
+            assert!(found <= MAX_MODULES, "{word:?}: {found} names");
+            assert!(took.as_secs() < 3, "{word:?}: 2 MiB took {took:?}");
+        }
+    }
+
+    #[test]
     fn specifiers_resolve_against_the_importer_and_bare_ones_are_refused() {
         let page = url::Url::parse("http://a.test/app/page.html").unwrap();
         let r = |base: &str, name: &str| {
