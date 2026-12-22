@@ -142,7 +142,9 @@ fn run(started: Instant) -> ExitCode {
             Some(path) => eprintln!("meow-shell: crash report {}", path.display()),
             None => eprintln!("meow-shell: could not write a crash report"),
         }
-        std::process::exit(1);
+        // Not `process::exit`: its handlers take down the drivers that another thread may be starting.
+        // SAFETY: it ends the process at once, and after a crash nothing is left to put away.
+        unsafe { libc::_exit(1) }
     }));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
