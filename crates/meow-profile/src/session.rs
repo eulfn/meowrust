@@ -1,5 +1,5 @@
 //! The URLs of the last run's open tabs, one per line, so a restart or a crash reopens them (T3).
-//! The caller decides what goes in ([`Navigator::restore_url`](crate::nav::Navigator::restore_url)):
+//! The caller decides what goes in (the shell's `Navigator::restore_url`):
 //! only an `http`/`https` URL reached by GET, never a form POST's result and never a local file. The
 //! file holds URLs, never page content.
 
@@ -252,7 +252,7 @@ impl Session {
     /// own tabs, which is exactly what reopening them would do again. A session saved after a crash is
     /// newer than every report, so the next clean launch restores normally.
     pub fn after_crash(&self) -> bool {
-        match crate::crash::crashes_dir() {
+        match crate::crashes_dir() {
             Some(dir) => self.after_crash_in(&dir),
             None => false,
         }

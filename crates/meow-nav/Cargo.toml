@@ -5,10 +5,15 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["net"]
+# Wording for this workspace's own network errors.
+net = ["dep:meow-net", "dep:ureq"]
+
 [dependencies]
-meow-net = { path = "../meow-net" }
+meow-net = { path = "../meow-net", optional = true }
 # ureq only to name `ureq::Error` variants inside `NetError::Transport` when mapping to `LoadError`.
-ureq.workspace = true
+ureq = { workspace = true, optional = true }
 url.workspace = true
 
 [dev-dependencies]

@@ -532,6 +532,7 @@ impl From<EntryError> for LoadError {
     }
 }
 
+#[cfg(feature = "net")]
 impl From<meow_net::NetError> for LoadError {
     fn from(e: meow_net::NetError) -> Self {
         use meow_net::NetError as N;
