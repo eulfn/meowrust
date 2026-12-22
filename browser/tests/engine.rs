@@ -38,8 +38,9 @@ fn spin(servo: &Servo, for_ms: u64, mut done: impl FnMut() -> bool) -> bool {
     false
 }
 
-/// A site whose pages `/slow…` answer once, are not kept, and say nothing when they are asked for again. With the paths that
-/// were asked for.
+/// A site whose pages `/slow…` answer once, are not kept, and say nothing when they are asked for again; `/late…` takes two
+/// seconds, `/moved` is somewhere else the second time, and `…push`, `/moved` and `/leaves` add a step of their own, `#2`.
+/// With the paths that were asked for.
 fn site_that_falls_silent() -> (Url, Arc<Mutex<Vec<String>>>) {
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = Url::parse(&format!("http://{}/", site.local_addr().unwrap())).unwrap();
@@ -61,8 +62,35 @@ fn site_that_falls_silent() -> (Url, Arc<Mutex<Vec<String>>>) {
                 if again && path.starts_with("/slow") {
                     thread::sleep(Duration::from_secs(60));
                 }
+                if path.starts_with("/late") {
+                    thread::sleep(Duration::from_secs(2));
+                }
+                let elsewhere = format!(
+                    "http://localhost:{}/other",
+                    stream.local_addr().unwrap().port()
+                );
+                if again && path == "/moved" {
+                    let _ = (&stream).write_all(
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                    return;
+                }
                 // A page that listens for its end is thrown away when it is left.
-                let body = "<script>addEventListener('unload', () => {})</script>hello";
+                let mut body = String::from("hello<script>");
+                if path != "/z" {
+                    body += "addEventListener('unload', () => {});";
+                }
+                if path.ends_with("push") || path == "/moved" || path == "/leaves" {
+                    body += "const step = () => { if (!location.hash) history.pushState(1, '', '#2') };\
+                             addEventListener('load', () => setTimeout(step, 200));";
+                }
+                if path == "/leaves" {
+                    body += &format!("setTimeout(() => location.replace('{elsewhere}'), 1500);");
+                }
+                body += "</script>";
                 let length = body.len();
                 let _ = (&stream).write_all(
                     format!(
@@ -156,4 +184,99 @@ fn a_silent_site_does_not_hold_its_tab() {
     tab.load(site.join("/d").unwrap());
     let loads = spin(&servo, 10_000, || times("/d") == 1);
     assert!(loads, "the tab takes no address any more");
+
+    // The steps a page made within itself go with it. Another page would get its address by them, and with that its cookies
+    // and the base of its links.
+    let open = |tab: &WebView, page: &str, shown: &str| {
+        tab.load(site.join(page).unwrap());
+        assert!(spin(&servo, 10_000, || shows(tab, shown)), "{page}");
+        spin(&servo, 500, || false);
+    };
+    let new_tab = || {
+        let tab = WebViewBuilder::new(&servo, context.clone())
+            .url(site.join("/z").unwrap())
+            .build();
+        assert!(spin(&servo, 10_000, || shows(&tab, "/z")));
+        spin(&servo, 500, || false);
+        tab
+    };
+    let mut wrong = Vec::new();
+    let mut expect = |ok: bool, what: &str, tab: &WebView| {
+        if !ok {
+            wrong.push(format!("{what}: {:?}", tab.url().map(String::from)));
+        }
+    };
+    let elsewhere = |tab: &WebView| {
+        tab.url()
+            .is_some_and(|url| url.host_str() == Some("localhost") && url.path() == "/other")
+    };
+
+    let tab = new_tab();
+    open(&tab, "/slowpush", "/slowpush#2");
+    open(&tab, "/b", "/b");
+    tab.go_back(1);
+    assert!(spin(&servo, 10_000, || times("/slowpush") == 2));
+    open(&tab, "/c", "/c");
+    tab.go_back(1);
+    let before = spin(&servo, 3000, || shows(&tab, "/z"));
+    expect(before, "typed over a slow Back", &tab);
+
+    let tab = new_tab();
+    open(&tab, "/moved", "/moved#2");
+    open(&tab, "/b", "/b");
+    tab.go_back(1);
+    assert!(spin(&servo, 10_000, || elsewhere(&tab)));
+    spin(&servo, 500, || false);
+    tab.go_back(1);
+    let before = spin(&servo, 3000, || shows(&tab, "/z"));
+    expect(before, "sent elsewhere by its server", &tab);
+
+    let tab = new_tab();
+    open(&tab, "/leaves", "/leaves#2");
+    assert!(spin(&servo, 10_000, || elsewhere(&tab)));
+    spin(&servo, 500, || false);
+    tab.go_back(1);
+    let before = spin(&servo, 3000, || shows(&tab, "/z"));
+    expect(before, "put another page in its place", &tab);
+
+    // A page that comes back has its steps again.
+    let tab = new_tab();
+    open(&tab, "/push", "/push#2");
+    open(&tab, "/b", "/b");
+    tab.go_back(1);
+    assert!(spin(&servo, 10_000, || shows(&tab, "/push#2")));
+    spin(&servo, 500, || false);
+    tab.go_back(1);
+    let own = spin(&servo, 3000, || shows(&tab, "/push"));
+    expect(own, "lost its own steps", &tab);
+
+    // Back and Forward while the typed page is still on its way: it is dropped, and the history stays with the page on screen.
+    let typed_after_back = |slow: &str, late: &str| {
+        let tab = new_tab();
+        open(&tab, slow, slow);
+        open(&tab, "/b", "/b");
+        tab.go_back(1);
+        assert!(spin(&servo, 10_000, || times(slow) == 2));
+        tab.load(site.join(late).unwrap());
+        assert!(spin(&servo, 10_000, || times(late) == 1));
+        tab
+    };
+    let tab = typed_after_back("/slow3", "/late1");
+    tab.go_back(1);
+    assert!(spin(&servo, 1500, || shows(&tab, "/z")));
+    let came = spin(&servo, 3500, || !shows(&tab, "/z"));
+    expect(!came, "typed, then Back, and it came after all", &tab);
+    open(&tab, "/e", "/e");
+    tab.go_back(1);
+    let before = spin(&servo, 3000, || shows(&tab, "/z"));
+    expect(before, "typed, then Back, and then another", &tab);
+
+    let tab = typed_after_back("/slow4", "/late2");
+    tab.go_forward(1);
+    let came = spin(&servo, 3500, || !shows(&tab, "/b"));
+    expect(!came, "typed, then Forward, and it came after all", &tab);
+    tab.load(site.join("/f").unwrap());
+    let loads = spin(&servo, 10_000, || shows(&tab, "/f"));
+    expect(loads, "typed, then Forward, and then another", &tab);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

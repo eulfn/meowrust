@@ -7455,3 +7455,23 @@ Not covered: `getTargetRanges()` stays empty; a paste has only its plain text; a
 
 Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/typed.sh`.
 Date: 2026-12-23.
+
+## D609: The steps a page made within itself never pass to another site's page
+
+Why: `pushState` and `#` add steps to the history that belong to a page. When another page took that page's place, the engine gave
+it these steps, and Back then put their address on it. Seen in a window: a page added a step and called `location.replace` for
+another site; after Back the other site's page stood under the first one's address, read the first one's cookies in
+`document.cookie`, and had it as the base of its links and forms. The same when a server sends Back elsewhere, and for an address
+typed over a slow Back.
+
+How: when a page takes another's place, the old page's own steps are taken out, unless they are of the new page's site (scheme,
+host and port); for a typed address always. A page that comes back has its steps as before.
+
+An address typed over a slow Back is dropped when Back or Forward is pressed before it came, and Forward to the page still on
+screen leaves that page alone. The history named another page than the one on screen, and the tab could stop taking addresses.
+
+Not covered: after `location.replace` to another site Back goes to what was before the old page, not to its own earlier steps.
+Within one site the steps still pass on, so Back can show an address the page there was not loaded from.
+
+Verify: `browser/tests/engine.rs`; in a window `~/orch/lab/window/steps.sh`.
+Date: 2026-12-23.

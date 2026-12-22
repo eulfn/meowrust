@@ -50,6 +50,34 @@ impl JointSessionHistory {
         }
     }
 
+    /// meowrust: takes out the steps that the page `replaced` made within itself (`pushState`, `#`), except those of the same
+    /// site as `new_url`. `replace_reloader` hands what is left to the page in its place, and script puts the address of a step
+    /// on the page without a check: another site's page would get its cookies and the base of its links by it.
+    pub fn drop_steps_within(&mut self, replaced: &NeedsToReload, new_url: Option<&ServoUrl>) {
+        let stays = |diff: &SessionHistoryDiff| match diff {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_url: url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_url: url,
+                ..
+            } => {
+                pipeline_reloader != replaced ||
+                    new_url.is_some_and(|new_url| {
+                        new_url.scheme() == url.scheme() &&
+                            new_url.host_str() == url.host_str() &&
+                            new_url.port() == url.port()
+                    })
+            },
+            SessionHistoryDiff::BrowsingContext { .. } => true,
+        };
+        self.past.retain(&stays);
+        self.future.retain(&stays);
+    }
+
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
