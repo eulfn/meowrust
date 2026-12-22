@@ -7277,3 +7277,21 @@ a core before, 15 to 16 % with the shorter step alone, 10 % with both. Largest j
 
 Verify: `browser/tests/media_source.rs` asks for the time during one second and wants ten different ones; it got two before.
 Date: 2026-12-22.
+
+## D597: A jump in a video ends, whatever happens to it
+
+Three faults of the player, each seen on ordinary pages that load a file:
+
+- The length was missing at `loadedmetadata` in 30 of 80 videos that loaded 16 at once, and a jump made there was lost in 5.
+  `GstPlay` tells what it knows first and asks for the length after it. We ask at once.
+- A page that takes a video away while it jumps froze for good, after 5 to 52 rounds of 16 videos. A demuxer that looks for its
+  index jumps on its own thread, and the end of that jump (flush-stop) opened queues again that the player was closing. It does not
+  get through any more once the player is stopped. 368 rounds without a freeze.
+- In Ogg a jump never ended. The page wants to hear a time within half a second of the one it asked for, and Ogg lands where a
+  page of the file begins. The player now tells the time that was asked for.
+
+Left: after such a landing `currentTime` says the time that was asked for until it plays on. GStreamer cannot jump in MP4 that is
+stored in pieces (`moof`): that is an error, and ends the video.
+
+Verify: `browser/tests/media_source.rs`. By hand: `lab/window/site/gone.html` (rounds) and `meta.html` in the orchestrator's folder.
+Date: 2026-12-22.
