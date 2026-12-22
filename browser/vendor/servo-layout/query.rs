@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::ops::Deref;
 use std::rc::Rc;
+use std::slice;
 use std::sync::Arc;
 
 use app_units::Au;
@@ -21,7 +22,7 @@ use layout_api::{
 use paint_api::display_list::ScrollTree;
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
-use servo_base::text::Utf32CodeUnits;
+use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
 use servo_url::ServoUrl;
 use style::Zero;
@@ -56,7 +57,7 @@ use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to
 use crate::dom::NodeExt;
 use crate::flow::inline::text_transform::TextTransformationIterator;
 use crate::fragment_tree::{
-    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo,
+    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, TextFragment,
 };
 use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
 use crate::layout_impl::LayoutThread;
@@ -152,6 +153,97 @@ pub(crate) fn process_box_areas_request(
     rects
         .filter_map(move |rect| transform_au_rectangle(rect, transform))
         .collect()
+}
+
+/// Where the letters of `range` stand, one box for each line. meowrust, D604.
+#[expect(unsafe_code)]
+pub(crate) fn process_text_boxes_request(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    text: ServoLayoutNode<'_>,
+    range: RangeAny<Utf32CodeUnits>,
+) -> CSSPixelRectVec {
+    // The lines are kept with the element around the text.
+    let mut around = text;
+    let fragments = loop {
+        let Some(parent) = (unsafe { around.dangerous_flat_tree_parent_considering_pseudos() })
+        else {
+            return vec![];
+        };
+        around = parent;
+        let fragments = around.fragments_for_pseudo(None);
+        if !fragments.is_empty() {
+            break fragments;
+        }
+    };
+    let mut lines = vec![];
+    for fragment in &fragments {
+        collect_lines_of_text(fragment, text.opaque(), around.opaque(), &mut lines);
+    }
+
+    let scroll_tree = &stacking_context_tree.paint_info.scroll_tree;
+    let pieces = lines.into_iter().filter_map(|(parent, line)| {
+        let range = line.run_data.map_dom_range_to_transformed_range(range);
+        let on_line = &line.character_range_in_dom_node;
+        let is_on_line = if range.is_empty() {
+            on_line.start <= range.start && range.start <= on_line.end
+        } else {
+            on_line.start < range.end && range.start < on_line.end
+        };
+        if !is_on_line {
+            return None;
+        }
+        let (start, end) = line.advances_of(&range);
+        let content =
+            parent.cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())?;
+        let mut rect = line.base.rect().translate(content.origin.to_vector());
+        rect.origin.x += start;
+        rect.size.width = end - start;
+        let transform = root_transform_for_fragments(scroll_tree, slice::from_ref(&parent))?;
+        transform_au_rectangle(rect, transform)
+    });
+    // The words of one line can lie in several pieces, side by side but for a rounding error.
+    let mut boxes: CSSPixelRectVec = vec![];
+    for piece in pieces {
+        match boxes.last_mut() {
+            Some(line)
+                if (line.min_y(), line.size.height) == (piece.min_y(), piece.size.height) &&
+                    (line.max_x() - piece.min_x()).abs() <= Au(1) =>
+            {
+                line.size.width = piece.max_x() - line.min_x()
+            },
+            _ => boxes.push(piece),
+        }
+    }
+    // A place between two letters can be the end of one line and the start of the next.
+    if range.start().is_some() && range.start() == range.end() {
+        boxes.truncate(1);
+    }
+    boxes
+}
+
+/// Each line that `text` has in `fragment`, with the fragment it lies in. Not in boxes of other elements than `around`.
+fn collect_lines_of_text(
+    fragment: &Fragment,
+    text: OpaqueNode,
+    around: OpaqueNode,
+    lines: &mut Vec<(Fragment, Arc<TextFragment>)>,
+) {
+    let Some(children) = fragment.children() else {
+        return;
+    };
+    for child in children.iter() {
+        let node = child.base().and_then(|base| base.tag).map(|tag| tag.node);
+        match child {
+            Fragment::Text(line) if node == Some(text) => {
+                lines.push((fragment.clone(), line.clone()))
+            },
+            _ if node.is_none_or(|node| node == around) => {
+                collect_lines_of_text(child, text, around, lines)
+            },
+            _ => {},
+        }
+    }
 }
 
 pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {

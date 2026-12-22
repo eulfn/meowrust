@@ -4,7 +4,6 @@
 
 use std::cell::LazyCell;
 use std::cmp::Ordering;
-use std::iter;
 use std::rc::Rc;
 
 use app_units::Au;
@@ -16,6 +15,7 @@ use js::rust::HandleObject;
 use script_bindings::cell::DomRefCell;
 use script_bindings::dom::{MutDom, UnrootedDom};
 use script_bindings::reflector::reflect_weak_referenceable_dom_object_with_proto;
+use servo_base::text::{RangeAny, Utf16CodeUnits};
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 
@@ -376,8 +376,6 @@ impl Range {
 
     /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
     fn client_rects(&self, cx: &mut JSContext) -> Vec<Rect<Au, CSSPixel>> {
-        // FIXME: For text nodes that are only partially selected, this should return the client
-        // rect of the selected part, not the whole text node.
         let start = self.start_container();
         let end = self.end_container();
         // > The getClientRects() method, when invoked, must return an empty DOMRectList
@@ -386,35 +384,44 @@ impl Range {
             return vec![];
         }
 
-        // Per the spec, only Text nodes contribute rects when the range is collapsed
-        // (including when the boundary points are identical).
-        if self.collapsed() {
-            if start.is::<CharacterData>() {
-                return start.border_boxes(cx);
-            } else {
-                return vec![];
-            }
-        }
-
+        // meowrust (D604): upstream has no boxes for text, and goes on to the end of the page when the range begins and ends in
+        // one node.
         let document = start.owner_doc();
-        let nodes: Vec<DomRoot<Node>> = {
-            let unrooted_end = end.as_unrooted(cx.no_gc());
-            start
-                .following_nodes_unrooted(
-                    cx.no_gc(),
-                    document.upcast::<Node>(),
-                    ShadowIncluding::No,
-                )
-                .take_while(|node| *node != *end)
-                .chain(iter::once(unrooted_end))
-                .map(|node| node.as_rooted())
-                .collect()
+        let after = |node: &Node| node.following_nodes(document.upcast(), ShadowIncluding::No);
+        let node_at = |container: &Node, offset: u32| {
+            let child = container.children().nth(offset as usize);
+            child.or_else(|| after(container).next_skipping_children())
         };
-
-        nodes
-            .iter()
-            .flat_map(move |node| node.border_boxes(cx))
-            .collect()
+        let mut next = match start.is::<CharacterData>() {
+            true => Some(start.clone()),
+            false => node_at(&start, self.start_offset()),
+        };
+        let stop = node_at(&end, self.end_offset()); // a text has no children
+        let mut rects = vec![];
+        while let Some(node) = next.take_if(|node| Some(&*node) != stop.as_ref()) {
+            let boxes = if let Some(text) = node.downcast::<Text>() {
+                let range = {
+                    let text = text.upcast::<CharacterData>().data();
+                    let offset = |offset| Utf16CodeUnits(offset).to_utf32_code_units_in(&text);
+                    RangeAny::new(
+                        (node == start).then(|| offset(self.start_offset())),
+                        (node == end).then(|| offset(self.end_offset())),
+                    )
+                };
+                node.owner_window().text_boxes_query(cx, &node, range)
+            } else if node.is::<Element>() && !node.is_inclusive_ancestor_of(&end) {
+                node.border_boxes(cx)
+            } else {
+                vec![]
+            };
+            // The boxes of an element that is in the range as a whole stand for all that is in it.
+            next = match boxes.is_empty() {
+                true => after(&node).next(),
+                false => after(&node).next_skipping_children(),
+            };
+            rects.extend(boxes);
+        }
+        rects
     }
 
     /// <https://dom.spec.whatwg.org/#concept-range-bp-set>
