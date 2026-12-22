@@ -7303,7 +7303,7 @@ piece of one, did not, and the page waited for ever. The script now makes a new 
 time. The second way of sending, for redirects only, is gone.
 
 When the page of the file is gone before that, nobody sends it. The request ends with an error then. Servo asked for the next piece
-again and again, and kept a thread of the network busy until the browser was closed.
+again and again, and kept a thread of the network busy until the browser was closed (measured: one at full load, one at half).
 
 Not covered: a page that goes away in the middle of sending. Its request waits, without work, until the browser is closed.
 A stream the page made itself. The standard forbids sending that twice, and the request fails.
