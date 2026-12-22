@@ -1703,7 +1703,11 @@ impl GlobalScope {
                         let range = rel_pos.to_abs_range(bytes.len());
                         BlobResult::Bytes(bytes.index(range).to_vec())
                     },
-                    res => res,
+                    // meowrust: the parent's file is the whole file.
+                    BlobResult::File(..) => {
+                        let size = self.get_blob_size(blob_id) as usize;
+                        BlobResult::File(self.get_blob_url_id(blob_id), size)
+                    },
                 }
             },
             None => self.get_blob_bytes_non_sliced_or_file_id(blob_id),
@@ -1762,6 +1766,18 @@ impl GlobalScope {
         }
     }
 
+    /// meowrust: a slice of bytes that are here becomes a blob of its own. The file manager knows no type for a slice, and
+    /// would answer with its parent's.
+    /// shortcut: a slice of a file on the disk still gets the type of the file's name; `AddSlicedURLEntry` needs a type for it.
+    pub(crate) fn detach_slice(&self, blob_id: &BlobId) {
+        let is_slice = matches!(*self.get_blob_data(blob_id), BlobData::Sliced(..));
+        if is_slice && let BlobResult::Bytes(bytes) = self.get_blob_bytes_or_file_id(blob_id) {
+            let mut blob_state = self.blob_state.borrow_mut();
+            let blob_info = blob_state.get_mut(blob_id).expect("It was just read.");
+            *blob_info.blob_impl.blob_data_mut() = BlobData::Memory(bytes);
+        }
+    }
+
     pub(crate) fn get_blob_url_id(&self, blob_id: &BlobId) -> Uuid {
         let mut blob_state = self.blob_state.borrow_mut();
         let parent = {
@@ -1788,7 +1804,6 @@ impl GlobalScope {
                     BlobData::Memory(v) => v.len() as u64,
                     BlobData::Sliced(_, _) => panic!("Blob ancestry should be only one level."),
                 };
-                let parent_size = rel_pos.to_abs_range(parent_size as usize).len() as u64;
                 let blob_info = blob_state
                     .get_mut(blob_id)
                     .expect("Blob whose url is requested is unknown.");
