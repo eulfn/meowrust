@@ -59,7 +59,8 @@ fi
 
 # D512: a fresh checkout fetches the conformance data itself, once, instead of failing on SKIP CONFORMANCE.
 # MEOW_ALLOW_SKIP=1 keeps the skip (no network is asked for); an env var pointing elsewhere is used as given.
-if [ "${MEOW_ALLOW_SKIP:-}" != 1 ] \
+# A tree without the harness (the workflow selftest's throwaway crates) has no use for the data.
+if [ "${MEOW_ALLOW_SKIP:-}" != 1 ] && [ -d "$ROOT/crates/meow-conformance" ] \
   && { [ ! -d "${MEOW_HTML5LIB_DIR:-$ROOT/ref/wpt/html/syntax/parsing/resources}" ] \
     || [ ! -d "${MEOW_HTML5LIB_TOKENIZER_DIR:-$ROOT/ref/html5lib-tests/tokenizer}" ]; }; then
   if [ -n "${MEOW_HTML5LIB_DIR:-}${MEOW_HTML5LIB_TOKENIZER_DIR:-}" ]; then
@@ -479,6 +480,20 @@ if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
   fi
 else
   echo "DECREF skipped"
+fi
+
+# The gate's own test is slow, so it runs only for a branch that changes what it tests. Run by nobody, it was
+# red for a day with every case stopped at one new step (2026-12-22).
+if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
+  base=$(git -C "$ROOT" merge-base origin/staging HEAD 2>/dev/null || true)
+  if [ -n "$base" ] && ! git -C "$ROOT" diff --quiet "$base" HEAD -- scripts/gate.sh scripts/bench.sh \
+    scripts/perf_compare.py scripts/docs_check.sh scripts/tests/workflow_selftest.sh; then
+    if ! bash "$SCRIPT_DIR/tests/workflow_selftest.sh" >"$TMP/selftest.log" 2>&1; then
+      grep '^not ok' "$TMP/selftest.log" | cut -c1-200 >"$TMP/selftest.fail" || true
+      step_fail SELFTEST "bash scripts/tests/workflow_selftest.sh" "$TMP/selftest.fail"
+    fi
+    echo "SELFTEST ok"
+  fi
 fi
 
 # `.hermes/` is this machine's planning space, never the repo's: a clone without the checkout's local
