@@ -53,5 +53,12 @@ pub fn main() {
     };
 
     let mut app = App::new(opts, preferences, servoshell_preferences, &event_loop);
-    event_loop.run_app(&mut app);
+    match app.claim_profile() {
+        Ok(true) => event_loop.run_app(&mut app),
+        Ok(false) => {},
+        Err(says) => {
+            eprintln!("{says}");
+            std::process::exit(1);
+        },
+    }
 }

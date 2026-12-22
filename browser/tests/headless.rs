@@ -1,6 +1,7 @@
 //! The program itself, without a window: it loads a page, says its own name, keeps its files to itself and does not
 //! take half a file for a whole one.
 
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -265,6 +266,50 @@ fn a_website_cannot_read_the_browsers_own_pages() {
         saw().is_some()
     });
     assert_eq!(saw().as_deref(), Some("/saw?refused-refused-refused-read"));
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// Two browsers on one profile would write over each other's cookies.
+#[test]
+fn a_second_start_leaves_the_profile_to_the_browser_that_runs() {
+    let (address, _) = serve(|path| {
+        let (name, text) = (path.trim_matches('/'), response("text/html", path));
+        let cookie = format!("\r\nSet-Cookie: {name}=1; Max-Age=3600\r\n\r\n");
+        text.replacen("\r\n\r\n", &cookie, 1)
+    });
+    let [one, two, picture] = ["one", "two", "picture"].map(|page| format!("{address}{page}"));
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pair-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let file = |name: &str| fs::read_to_string(home.join(name)).unwrap_or_default();
+    let jar = || file("data/meowrust/servo/cookie_jar.json");
+
+    let ended = Cell::new(None);
+    run_until(browser(&home).arg(&one), || {
+        if !jar().contains("one") {
+            return false;
+        }
+        if ended.get().is_none() {
+            load("pair", &picture);
+            let mut second = browser(&home).arg(&two).spawn().unwrap();
+            thread::sleep(Duration::from_secs(3));
+            ended.set(Some(
+                second.try_wait().unwrap().is_some_and(|end| end.success()),
+            ));
+            let _ = second.kill();
+            second.wait().unwrap();
+        }
+        jar().contains("two")
+    });
+    assert_eq!(
+        ended.get(),
+        Some(true),
+        "the second start hands over and ends"
+    );
+    let tabs = file("data/meowrust/session");
+    assert_eq!(tabs, format!("front 1\n{one}\n{two}\n"));
+    let jar = jar();
+    assert!(jar.contains("one") && jar.contains("two"), "{jar}");
+    assert!(!jar.contains("picture"), "{jar}");
     fs::remove_dir_all(&home).unwrap();
 }
 

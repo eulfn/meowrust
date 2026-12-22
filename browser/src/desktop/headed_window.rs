@@ -39,6 +39,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key as LogicalKey, ModifiersState, NamedKey as WinitNamedKey};
 #[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
+use winit::window::UserAttentionType;
 #[cfg(target_os = "macos")]
 use {
     objc2_app_kit::{NSColorSpace, NSView},
@@ -289,6 +290,13 @@ impl HeadedWindow {
 
     pub(crate) fn winit_window(&self) -> &winit::window::Window {
         &self.winit_window
+    }
+
+    /// Wayland lets no window do that by itself: there the desktop only says that this one wants to be seen.
+    pub(crate) fn come_to_front(&self) {
+        self.winit_window.focus_window();
+        self.winit_window
+            .request_user_attention(Some(UserAttentionType::Informational));
     }
 
     fn handle_keyboard_input(&self, window: &Rc<ServoShellWindow>, winit_event: KeyEvent) {

@@ -22,6 +22,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 ))]
 use libc::c_char;
 use log::{error, info, warn};
+use meow_profile::store::START_URL;
 #[cfg(all(
     feature = "gamepad",
     not(any(target_os = "android", target_env = "ohos"))
@@ -546,6 +547,29 @@ impl RunningAppState {
             saved_tabs.close();
         }
         !self.exit_scheduled.get()
+    }
+
+    /// Opens what a later start of the browser was to open. An address goes in a tab of the window last used. Without one,
+    /// someone wants a browser: a new window.
+    pub(crate) fn open_for_later_start(
+        self: &Rc<Self>,
+        address: Option<Url>,
+        create_platform_window: &dyn Fn(Url) -> Rc<dyn PlatformWindow>,
+    ) {
+        let last = self.windows().last().cloned();
+        let window = self.focused_window().or(last);
+        if let (Some(url), Some(window)) = (&address, window) {
+            let url = TopLevelWebViewCreationRequest::WithUrl(url.clone());
+            window.create_and_activate_toplevel_webview(self.clone(), url);
+            #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+            if let Some(window) = window.platform_window().as_headed_window() {
+                window.come_to_front();
+            }
+        } else {
+            let url = address.unwrap_or_else(|| Url::parse(START_URL).expect("one of ours"));
+            let window = create_platform_window(url.clone());
+            self.open_window(window, TopLevelWebViewCreationRequest::WithUrl(url));
+        }
     }
 
     fn save_tabs(&self) {

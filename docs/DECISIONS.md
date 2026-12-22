@@ -6934,3 +6934,23 @@ page of a failed load is written down like any other. No way yet to delete histo
 Verify: `browser/tests/headless.rs::a_website_cannot_read_the_browsers_own_pages`,
 `browser/tests/headless.rs::the_places_a_user_was_at_are_written_down_with_their_titles`.
 Date: 2026-12-22.
+
+## D582: One browser on a profile; a second start hands its address over
+
+Why: a second browser on the same profile kept no tabs, and at its end it wrote its own cookies over those of the first:
+logins made there since were gone.
+
+How: the first browser holds a lock in the profile's folder and listens on a Unix socket beside it. A second start sends its
+address there and ends once the first has taken it; the address opens in a tab of the window last used, and a start without
+one opens a new window. The lock decides and not the socket, which stays behind after a kill. While the first is still
+starting or already ending nobody answers, so the second tries both again for five seconds, then says so and ends. A run
+driven by a program, or one that only takes a picture, has to run itself: beside a running browser it gets an empty profile
+that is gone afterwards.
+
+Rejected: a second browser that reads the profile and does not write it (a login made there would be lost in silence).
+
+Not covered: a browser that hangs is not noticed, since the part that listens goes on. "Does not answer" is only written to the
+terminal. Wayland lets no window come to the front by itself, there the desktop can only show that it asks for attention.
+
+Verify: `browser/tests/headless.rs::a_second_start_leaves_the_profile_to_the_browser_that_runs`.
+Date: 2026-12-22.

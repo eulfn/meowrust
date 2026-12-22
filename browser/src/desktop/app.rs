@@ -4,11 +4,12 @@
 
 //! Application entry point, runs the event loop.
 
-use std::env;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use std::{env, thread};
 
+use crossbeam_channel::Receiver;
 use servo::protocol_handler::ProtocolRegistry;
 use servo::{EventLoopWaker, Opts, Preferences, ServoBuilder, UserContentManager, UserScript};
 use url::Url;
@@ -21,6 +22,7 @@ use super::event_loop::AppEvent;
 use crate::desktop::event_loop::ServoShellEventLoop;
 use crate::desktop::headed_window::HeadedWindow;
 use crate::desktop::headless_window::HeadlessWindow;
+use crate::desktop::profile::{Profile, hand_over};
 use crate::desktop::protocols;
 use crate::desktop::tracing::trace_winit_event;
 use crate::parser::start_url;
@@ -50,6 +52,9 @@ pub struct App {
     t_start: Instant,
     t: Instant,
     state: AppState,
+    later_starts: Option<Receiver<Option<Url>>>,
+    /// Goes last: the browser writes its files until then.
+    profile: Option<Profile>,
 }
 
 impl App {
@@ -78,6 +83,39 @@ impl App {
             t_start: t,
             t,
             state: AppState::Initializing,
+            profile: None,
+            later_starts: None,
+        }
+    }
+
+    /// False when the browser that has this profile took over what this one was to open. Comes before anything reads or
+    /// writes the profile.
+    pub(crate) fn claim_profile(&mut self) -> Result<bool, String> {
+        let Some(dir) = self.opts.config_dir.clone() else {
+            return Ok(true);
+        };
+        let given = self.servoshell_preferences.url.is_some();
+        let start = Instant::now();
+        loop {
+            self.profile = Profile::claim(&dir);
+            if self.profile.is_some() {
+                return Ok(true);
+            }
+            if !self.by_a_person() {
+                // It has to run itself, so it gets an empty profile that is gone afterwards.
+                self.opts.config_dir = None;
+                return Ok(true);
+            }
+            if hand_over(&dir, given.then_some(&self.initial_url)).is_ok() {
+                return Ok(false);
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                let dir = dir.display();
+                return Err(format!(
+                    "meowrust runs already on {dir}, but does not answer."
+                ));
+            }
+            thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -160,6 +198,9 @@ impl App {
             .add_saved_tabs(before, after);
 
         self.state = AppState::Running(running_state);
+        if by_a_person && let Some(profile) = &mut self.profile {
+            self.later_starts = profile.later_starts(self.waker.clone());
+        }
     }
 
     /// Whether this run's tabs and visits are kept: not when a program drives it, when it only takes a picture, or when it
@@ -203,6 +244,9 @@ impl App {
         };
 
         let create_platform_window = |url: Url| self.create_platform_window(url, active_event_loop);
+        for address in self.later_starts.iter().flat_map(Receiver::try_iter) {
+            state.open_for_later_start(address, &create_platform_window);
+        }
         if !state.spin_event_loop(Some(&create_platform_window)) {
             self.state = AppState::Teardown(state.clone());
             return false;
