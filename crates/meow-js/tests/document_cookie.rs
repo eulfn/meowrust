@@ -41,8 +41,10 @@ fn serve(
             let Ok(mut stream) = stream else { return };
             let request = read_request(&mut stream);
             let response = respond(&request);
-            stream.write_all(response.as_bytes()).ok();
+            // Hand the request over before the answer goes out: the fetch that sees the answer has
+            // finished, so the caller can read the recorded request without racing this thread.
             tx.send(request).ok();
+            stream.write_all(response.as_bytes()).ok();
         }
     });
     (base, rx)
