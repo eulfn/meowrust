@@ -8,6 +8,7 @@ pub mod audio_stream_reader;
 mod datachannel;
 mod device_monitor;
 pub mod media_capture;
+mod media_source;
 pub mod media_stream;
 mod media_stream_source;
 pub mod player;

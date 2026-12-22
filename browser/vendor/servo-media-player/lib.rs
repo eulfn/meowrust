@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 extern crate servo_media_streams as streams;
@@ -11,6 +12,7 @@ extern crate servo_media_traits;
 pub mod audio;
 pub mod context;
 pub mod metadata;
+pub mod source_buffer;
 pub mod video;
 
 use malloc_size_of::MallocSizeOf;
@@ -96,6 +98,8 @@ pub enum StreamType {
     Stream,
     /// The stream is seekable.
     Seekable,
+    /// meowrust: the page hands over the media, through `Player::add_source_buffer`.
+    MediaSource,
 }
 
 pub trait Player: Send + MediaInstance + MallocSizeOf {
@@ -133,4 +137,12 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn render_use_gl(&self) -> bool;
     fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
     fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
+
+    /// meowrust: a new buffer of a `StreamType::MediaSource` player. `None`: it can take no more.
+    fn add_source_buffer(&self, _mime: &str) -> Option<Arc<dyn source_buffer::SourceBuffer>> {
+        None
+    }
+    fn set_source_duration(&self, _duration: f64) {}
+    /// Nothing more comes (`true`), or something does after all.
+    fn set_source_ended(&self, _ended: bool) {}
 }
