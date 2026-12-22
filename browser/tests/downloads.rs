@@ -118,9 +118,13 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
     let saved = || {
         let entries = fs::read_dir(&folder).unwrap().flatten();
         let mut files: Vec<_> = entries
-            .map(|entry| {
+            .filter_map(|entry| {
                 let name = entry.file_name().into_string().unwrap();
-                format!("{name}: {}", fs::read_to_string(entry.path()).unwrap())
+                // The unfinished file can get its real name between the list and this.
+                Some(format!(
+                    "{name}: {}",
+                    fs::read_to_string(entry.path()).ok()?
+                ))
             })
             .collect();
         files.sort();
