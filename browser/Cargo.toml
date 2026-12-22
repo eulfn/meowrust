@@ -64,3 +64,4 @@ strip = true
 
 [patch.crates-io]
 servo-media-gstreamer = { path = "vendor/servo-media-gstreamer" }
+servo-net = { path = "vendor/servo-net" }
