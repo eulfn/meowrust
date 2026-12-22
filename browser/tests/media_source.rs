@@ -28,10 +28,6 @@ const SCRIPT: &str = "
 const video = document.querySelector('video'), log = [], times = [];
 for (const name of ['waiting', 'playing', 'canplay', 'seeked', 'ended', 'error', 'pause'])
     video.addEventListener(name, () => { log.push(name); times.push(`${name} at ${video.currentTime.toFixed(2)} state ${video.readyState} have ${ranges(video)}`); });
-// `currentTime` moves every half second only: this is where the video is while it plays.
-let told = [0, 0];
-video.addEventListener('timeupdate', () => told = [video.currentTime, performance.now()]);
-const now = () => told[0] + (performance.now() - told[1]) / 1000;
 const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
 const pieces = (data, webm) => {
     const mark = webm ? [0x1f, 0x43, 0xb6, 0x75] : [0x6d, 0x6f, 0x6f, 0x66], at = [];
@@ -74,8 +70,13 @@ const plain = async () => {
     log.length = 0;
     video.src = FILE;
     await until('can be sought', () => video.seekable.length && video.readyState > 2);
-    video.currentTime = 5;
+    // A progress bar asks for the time at every picture, and is not to jump.
     await video.play();
+    await until('plays', () => video.currentTime > 0.1);
+    const seen = new Set();
+    for (const start = performance.now(); performance.now() - start < 1000; await pause(10)) seen.add(video.currentTime);
+    if (seen.size < 10) throw `the time in one second: ${[...seen]}`;
+    video.currentTime = 5;
     await until('a plain one ends', () => log.includes('ended'));
     await pause(300);
     near('a plain one at its end', video.currentTime, 6);
@@ -146,7 +147,7 @@ const play = async (webm) => {
         video.currentTime = 3;
         await until('has the old size', () => !video.seeking && video.videoWidth === 160);
         await until('has the other size', () => video.videoWidth === 320);
-        near('the other size', now(), 4);
+        near('the other size', video.currentTime, 4);
     }
     one.remove(0, 2);
     await heard(one, 'updateend');

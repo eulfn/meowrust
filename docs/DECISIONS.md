@@ -7263,3 +7263,17 @@ scrolled it. The last tab takes the two buttons beside it along, so that `+` can
 Verify: by hand, with a dozen tabs: start again, Ctrl+T, Ctrl+Page Down, scroll the row sideways, close a tab. There is no test: the
 toolbar needs a real window.
 Date: 2026-12-22.
+
+## D596: The time of a video moves 25 times a second
+
+The player told its time every 500 ms, and `currentTime` is only what it told last: progress bars and subtitles moved in jumps of
+half a second. It tells it every 40 ms now. The page's `timeupdate` stays at four a second, as the standard asks.
+
+Each report also looks at what is buffered. `media_source.rs` sorted all frames of a track for that; it remembers the result until
+the frames change.
+
+Measured with 30 minutes of video from a `MediaSource` (54,000 frames), processor time of the browser, two runs each: 10 to 11 % of
+a core before, 15 to 16 % with the shorter step alone, 10 % with both. Largest jump of the time 0.50 s before, 0.04 s now.
+
+Verify: `browser/tests/media_source.rs` asks for the time during one second and wants ten different ones; it got two before.
+Date: 2026-12-22.

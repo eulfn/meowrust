@@ -11,6 +11,7 @@
 //!
 //! One lock for everything. It is never held while a frame is handed to the player, which asks for the next one at once.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,8 @@ struct Track {
     caps: gstreamer::Caps,
     /// By decoding time, the order the decoder needs.
     frames: BTreeMap<Time, Frame>,
+    /// What `ranges` found, until the frames change: it is asked for many times a second, and an hour has 200,000 frames.
+    shown: OnceCell<Vec<Range<Time>>>,
     /// Frames that were replaced while the player was in the middle of them: played on until the next key frame.
     replaced: BTreeMap<Time, Frame>,
     bytes: usize,
@@ -94,6 +97,7 @@ impl Track {
             video,
             caps,
             frames: BTreeMap::new(),
+            shown: OnceCell::new(),
             replaced: BTreeMap::new(),
             bytes: 0,
             last: None,
@@ -118,6 +122,7 @@ impl Track {
     /// Takes a frame away, and those that cannot be decoded without it. The frames of the group that is being appended
     /// stay: they can lie between old ones.
     fn take(&mut self, at: Time, keep: Option<u32>) {
+        self.shown.take();
         let mut gone = vec![at];
         gone.extend(
             self.frames
@@ -158,6 +163,7 @@ impl Track {
 
     /// <https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing>, from step 1.6 on.
     fn add(&mut self, mut frame: Frame, at: Time) {
+        self.shown.take();
         if self.needs_key && !frame.key {
             return;
         }
@@ -180,7 +186,11 @@ impl Track {
     }
 
     /// What is there, without the holes that are only rounding.
-    fn ranges(&self) -> Vec<Range<Time>> {
+    fn ranges(&self) -> &[Range<Time>] {
+        self.shown.get_or_init(|| self.find_ranges())
+    }
+
+    fn find_ranges(&self) -> Vec<Range<Time>> {
         let mut shown: Vec<(Time, Time)> = self
             .frames
             .values()
@@ -732,7 +742,10 @@ impl SourceBuffer for GStreamerSourceBuffer {
     fn buffered(&self) -> Vec<Range<f64>> {
         let mut state = self.source.lock();
         let ended = state.ended;
-        let all: Vec<Vec<Range<Time>>> = state.of(self.id).map(|track| track.ranges()).collect();
+        let all: Vec<Vec<Range<Time>>> = state
+            .of(self.id)
+            .map(|track| track.ranges().to_vec())
+            .collect();
         let end = all
             .iter()
             .filter_map(|ranges| ranges.last().map(|r| r.end))
@@ -823,6 +836,7 @@ impl SourceBuffer for GStreamerSourceBuffer {
             state.buffers[self.id].gone = true;
             for track in state.of(self.id) {
                 track.frames.clear();
+                track.shown.take();
                 track.replaced.clear();
                 track.bytes = 0;
             }

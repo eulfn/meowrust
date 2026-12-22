@@ -613,9 +613,9 @@ impl GStreamerPlayer {
             .map_err(|error| PlayerError::Backend(format!("volume creation failed: {error:?}")))?;
         pipeline.set_property("audio-filter", &page_volume);
 
-        // Set player position interval update to 0.5 seconds.
+        // meowrust: every 40 ms and not every 500. It is all a page's progress bar and the subtitles have to go by.
         let mut config = player.config();
-        config.set_position_update_interval(500u32);
+        config.set_position_update_interval(40u32);
         player
             .set_config(config)
             .map_err(|e| PlayerError::Backend(e.to_string()))?;
