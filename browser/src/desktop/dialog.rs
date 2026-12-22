@@ -93,12 +93,15 @@ impl Dialog {
                 Either::Right(Either::Left(folder)) => folder.await.map(|handle| vec![handle]),
                 Either::Right(Either::Right(file)) => file.await.map(|handle| vec![handle]),
             };
-            handles.map(|handles| {
-                handles
-                    .iter()
-                    .map(|handle| handle.path().to_owned())
-                    .collect::<Vec<_>>()
-            })
+            handles
+                .map(|handles| {
+                    handles
+                        .iter()
+                        .map(|handle| handle.path().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                // One of the choosers answers "cancel" with no files instead of nothing.
+                .filter(|files| !files.is_empty())
         });
 
         Dialog::File {

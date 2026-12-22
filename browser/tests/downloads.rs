@@ -1,5 +1,6 @@
 //! Files from a site, tried on the engine itself: what is saved, and that the tab keeps its page.
 
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -9,7 +10,8 @@ use std::{env, fs, process, thread};
 use dpi::PhysicalSize;
 use meowrust::downloads;
 use servo::{
-    EventLoopWaker, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebViewBuilder,
+    EventLoopWaker, JSValue, RenderingContext, ServoBuilder, SoftwareRenderingContext,
+    WebViewBuilder,
 };
 use url::Url;
 
@@ -59,6 +61,9 @@ fn answer(path: &str) -> (&'static str, usize, &'static str) {
         "/two.zip" => ("Content-Type: application/zip", 3, "two"),
         "/broken.zip" => ("Content-Type: application/zip", 100, "half"),
         "/data" => ("Content-Type: application/json", 2, "{}"),
+        "/text" => ("Content-Type: text/plain; charset=utf-8", 4, "text"),
+        "/latin" => ("Content-Type: text/plain; charset=iso-8859-1", 4, "text"),
+        "/moved" => ("Location: /page", 0, ""),
         "/frames" => (
             "Content-Type: text/html",
             49,
@@ -94,7 +99,14 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
                 path = "/leaked";
             }
             let (headers, length, body) = answer(path);
-            let status = if path == "/none" { 404 } else { 200 };
+            let status = match path {
+                "/none" => 404,
+                "/moved" => 302,
+                _ => 200,
+            };
+            if path == "/slow" {
+                thread::sleep(Duration::from_millis(500));
+            }
             let _ = write!(
                 &stream,
                 "HTTP/1.1 {status} OK\r\n{headers}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
@@ -171,11 +183,23 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
 
     // What the engine can show is a page, clicked or not.
     downloads::clicked();
-    let data = address.join("data").unwrap();
-    tab.load(data.clone());
-    assert!(spin(10_000, &|| shows(&data)));
+    for (path, shown) in [("data", "{}"), ("text", "text"), ("latin", "text")] {
+        let data = address.join(path).unwrap();
+        tab.load(data.clone());
+        assert!(spin(3000, &|| shows(&data)), "/{path} is not shown");
+        spin(300, &|| false);
+        let text = Rc::new(RefCell::new(None));
+        let read = text.clone();
+        tab.evaluate_javascript("document.body.textContent", move |value| {
+            *read.borrow_mut() = value.ok();
+        });
+        spin(3000, &|| text.borrow().is_some());
+        let text = text.take();
+        let holds = matches!(&text, Some(JSValue::String(text)) if text.contains(shown));
+        assert!(holds, "/{path} shows {text:?}");
+    }
 
-    // In a frame only what the site calls a file. The click is the one `/data` did not use.
+    // In a frame only what the site calls a file. The click is the one that no page used.
     tab.load(address.join("frames").unwrap());
     let four = ["a b (1).html: <p>one", three[0], three[1], three[2]];
     spin(10_000, &|| saved() == four);
@@ -225,5 +249,28 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
     other.set_host(Some("localhost")).unwrap();
     assert!(spin(10_000, &|| shows(&other)));
     assert_eq!(saved(), eight);
+
+    // The link's name also holds after a redirect, the site's own name comes first, and the page may be gone by then.
+    for (link, file) in [
+        ("/moved', 'moved.txt", "moved.txt: hello"),
+        ("/named', 'mine.txt", "a b (2).html: <p>one"),
+        (
+            "/slow', 'slow.txt'); location.assign('/page",
+            "slow.txt: hello",
+        ),
+    ] {
+        tab.load(made.clone());
+        spin(1000, &|| false);
+        downloads::clicked();
+        let before = saved().len();
+        tab.evaluate_javascript(format!("save('{link}')"), |_| ());
+        spin(3000, &|| saved().len() > before);
+        assert!(
+            saved().iter().any(|name| name == file),
+            "{link}: {:?}",
+            saved()
+        );
+    }
+    assert!(spin(3000, &|| shows(&page)));
     fs::remove_dir_all(&folder).unwrap();
 }

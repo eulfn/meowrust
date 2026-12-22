@@ -29,7 +29,7 @@ use crate::dom::file::File;
 use crate::dom::filelist::FileList;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::form_controls::input_type::{
-    SpecificInputActivationType, SpecificInputType, ValueChangeEvents,
+    SpecificInputActivationType, SpecificInputType,
 };
 use crate::dom::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::htmlelement::HTMLElement;
@@ -59,7 +59,7 @@ impl FileInputType {
         cx: &mut js::context::JSContext,
         input: &HTMLInputElement,
         response: Option<Vec<SelectedFile>>,
-    ) {
+    ) -> bool {
         let mut files = Vec::new();
 
         if let Some(pending_webdriver_reponse) = input.take_pending_webdriver_response() {
@@ -80,7 +80,7 @@ impl FileInputType {
         }
 
         let Some(response_files) = response else {
-            return;
+            return false;
         };
 
         let from_directory = response_files
@@ -104,7 +104,7 @@ impl FileInputType {
         }
 
         self.set_files(&FileList::new(cx, &window, files));
-        input.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
+        true
     }
 }
 

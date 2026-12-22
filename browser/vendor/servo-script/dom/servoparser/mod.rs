@@ -1135,7 +1135,10 @@ impl ParserContext {
         // Step 2. If the user agent has been configured to process resources of the given type using
         // some mechanism other than rendering the content in a navigable, then skip this step.
         // Otherwise, if the type is one of the following types:
-        let Some(media_type) = MimeClassifier::get_media_type(&mime_type) else {
+        // meowrust: the list knows plain text only without a `charset`.
+        let bare = mime_type.essence_str().parse();
+        let bare = bare.unwrap_or_else(|_| mime_type.clone());
+        let Some(media_type) = MimeClassifier::get_media_type(&bare) else {
             let page = format!(
                 "<html><body><p>Unknown content type ({}).</p></body></html>",
                 mime_type,
