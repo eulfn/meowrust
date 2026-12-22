@@ -8190,8 +8190,6 @@ dependencies = [
 [[package]]
 name = "servo-media-gstreamer"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "582b954d15a032e9d06595c6d4d18de3a32e94cddb5abe52c316eae3c5fcf55f"
 dependencies = [
  "byte-slice-cast",
  "data-url",

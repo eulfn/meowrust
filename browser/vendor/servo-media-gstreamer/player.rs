@@ -148,6 +148,10 @@ struct PlayerInner {
     can_resume: Cell<bool>,
     playback_rate: Cell<f64>,
     muted: Cell<bool>,
+    /// meowrust: the page's volume and mute. The player's own are the sound server's, which remembers them
+    /// for the whole program: one muted video kept every later one silent.
+    #[ignore_malloc_size_of = "External Type"]
+    page_volume: gstreamer::Element,
     volume: Cell<f64>,
     stream_type: StreamType,
     last_metadata: Option<Metadata>,
@@ -188,7 +192,7 @@ impl PlayerInner {
         }
 
         self.muted.set(muted);
-        self.player.set_mute(muted);
+        self.page_volume.set_property("mute", muted);
         Ok(())
     }
 
@@ -300,7 +304,7 @@ impl PlayerInner {
         }
 
         self.volume.set(volume);
-        self.player.set_volume(volume);
+        self.page_volume.set_property("volume", volume);
         Ok(())
     }
 
@@ -591,6 +595,11 @@ impl GStreamerPlayer {
         // Set max size for the player buffer.
         pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
 
+        let page_volume = gstreamer::ElementFactory::make("volume")
+            .build()
+            .map_err(|error| PlayerError::Backend(format!("volume creation failed: {error:?}")))?;
+        pipeline.set_property("audio-filter", &page_volume);
+
         // Set player position interval update to 0.5 seconds.
         let mut config = player.config();
         config.set_position_update_interval(500u32);
@@ -694,6 +703,7 @@ impl GStreamerPlayer {
             can_resume: Cell::new(DEFAULT_CAN_RESUME),
             playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
             muted: Cell::new(DEFAULT_MUTED),
+            page_volume,
             volume: Cell::new(DEFAULT_VOLUME),
             stream_type: self.stream_type,
             last_metadata: None,

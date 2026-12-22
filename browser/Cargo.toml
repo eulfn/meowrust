@@ -9,15 +9,16 @@ license = "MPL-2.0"
 
 # Its own workspace: the crates in ../crates use stylo too, with other features.
 [workspace]
+exclude = ["vendor"]
 
 [features]
-default = ["bundled", "webgpu", "webgl", "multiprocess", "js_jit"]
+default = ["bundled", "webgpu", "webgl", "multiprocess", "js_jit", "media-gstreamer"]
 bundled = ["servo/bundled"]
 js_jit = ["servo/js_jit"]
 multiprocess = ["servo/multiprocess"]
 webgl = ["servo/webgl"]
 webgpu = ["servo/webgpu"]
-# Video and sound. Needs the GStreamer development packages.
+# Video and sound. Needs libgstreamer1.0-dev, libgstreamer-plugins-base1.0-dev and libgstreamer-plugins-bad1.0-dev.
 media-gstreamer = ["servo/media-gstreamer"]
 
 [dependencies]
@@ -60,3 +61,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gamepad",
 [profile.release]
 debug = false
 strip = true
+
+[patch.crates-io]
+servo-media-gstreamer = { path = "vendor/servo-media-gstreamer" }

@@ -7,7 +7,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../browser"
 export CARGO_TARGET_DIR=${MEOW_BROWSER_TARGET:-$HOME/.cache/meowrust-browser/target} CARGO_TERM_COLOR=never
 export XDG_DATA_HOME=$CARGO_TARGET_DIR/tmp/data # not the profile of whoever runs this
 cargo fmt --check
-cargo clippy --locked --release --all-targets -- -D warnings
+cargo clippy --locked --release --all-targets --no-deps -- -D warnings # not the crates in vendor/
 out=$(cargo test --locked --release 2>&1) || { printf '%s\n' "$out"; exit 1; }
 passed=$(grep -oE '^test result: ok\. [0-9]+' <<<"$out" | awk '{ n += $4 } END { print n + 0 }')
 [ "$passed" -gt 0 ] || { printf '%s\n' "$out"; echo "no test ran"; exit 1; }

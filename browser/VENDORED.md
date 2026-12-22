@@ -13,3 +13,11 @@ Decided in `docs/DECISIONS.md`, "The new browser is built on Servo". This folder
 
 Build: `cd browser && cargo build --release`. The first build takes about 11 minutes and 9 GB of memory on the
 owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a branch changes it.
+
+## vendor/
+
+- `servo-media-gstreamer` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-media-gstreamer 0.9.0 as it is on
+  crates.io"). Changed: a page's mute and volume are set on a `volume` element of the player, not on the player's own
+  properties. Those belong to the sound server, which remembers them for the whole program, and upstream never sets a
+  value it takes for the default: after one muted video every later one was silent. Check: `sound.py` in the
+  orchestrator's lab, since it needs a sound server.
