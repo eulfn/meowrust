@@ -1900,6 +1900,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "meow-profile"
+version = "0.1.0"
+dependencies = [
+ "meow-nav",
+]
+
+[[package]]
 name = "meow-shell"
 version = "0.1.0"
 dependencies = [
@@ -1918,6 +1925,7 @@ dependencies = [
  "meow-js",
  "meow-nav",
  "meow-net",
+ "meow-profile",
  "parley",
  "peniko",
  "rustls",

@@ -27,13 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The crate's version, as cargo wrote it into the binary.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Where reports go: `$XDG_STATE_HOME/meowrust/crashes`, or the spec's `~/.local/state` fallback.
-/// `None` when neither names an absolute directory (S1): a relative `XDG_STATE_HOME` is ignored like
-/// any other, and a crash report must not land in the working directory.
-pub fn crashes_dir() -> Option<PathBuf> {
-    let state = crate::store::dir_from_env("XDG_STATE_HOME", ".local/state")?;
-    Some(state.join("meowrust").join("crashes"))
-}
+pub use meow_profile::crashes_dir;
 
 /// Every tab's URL as of the last title refresh, one line each, in the shape [`tab_line`] writes.
 /// The shell replaces the whole list whenever a tab or a navigation changes, so what a panic reads

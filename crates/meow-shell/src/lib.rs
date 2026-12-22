@@ -20,11 +20,10 @@ pub mod nav;
 pub mod page;
 pub mod scheme;
 pub mod screenshot;
-pub mod session;
-pub mod settings;
 pub mod smooth_scroll;
 pub mod source;
 pub mod store;
+pub use meow_profile::{session, settings};
 
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
