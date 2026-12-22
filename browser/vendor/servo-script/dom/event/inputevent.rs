@@ -16,7 +16,7 @@ use style_traits::CSSPixel;
 use crate::dom::bindings::codegen::Bindings::InputEventBinding::{self, InputEventMethods};
 use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEvent_Binding::UIEventMethods;
 use crate::dom::bindings::error::Fallible;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::datatransfer::DataTransfer;
 use crate::dom::node::Node;
@@ -31,6 +31,7 @@ pub(crate) struct InputEvent {
     data: Option<TracedDOMString>,
     is_composing: bool,
     input_type: TracedDOMString,
+    data_transfer: MutNullableDom<DataTransfer>,
 }
 
 impl InputEvent {
@@ -53,6 +54,7 @@ impl InputEvent {
                 data: data.map(|domstring| domstring.traced()),
                 is_composing: flags.intersects(InputEventFlags::COMPOSING),
                 input_type: input_type.traced(),
+                data_transfer: Default::default(),
             }),
             window,
             proto,
@@ -65,6 +67,11 @@ impl InputEvent {
             detail,
         );
         event
+    }
+
+    /// meowrust: what is pasted into an editable box.
+    pub(crate) fn set_data_transfer(&self, data_transfer: &DataTransfer) {
+        self.data_transfer.set(Some(data_transfer));
     }
 }
 
@@ -98,6 +105,7 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
             init.data.clone(),
             init.inputType.clone(),
         );
+        event.data_transfer.set(init.dataTransfer.as_deref());
         Ok(event)
     }
 
@@ -118,8 +126,7 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
 
     /// <https://w3c.github.io/input-events/#dom-inputevent-datatransfer>
     fn GetDataTransfer(&self) -> Option<DomRoot<DataTransfer>> {
-        // TODO: Populate dataTransfer for contenteditable
-        None
+        self.data_transfer.get()
     }
 
     /// <https://w3c.github.io/input-events/#dom-inputevent-gettargetranges>

@@ -65,7 +65,8 @@ pub(crate) trait TextControlElement {
     fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
         let canceled = self.maybe_fire_beforeinput_event_for_editing_action(cx, &action);
         if canceled {
-            return false;
+            // meowrust: the page took the key, so it is spent. A space would scroll the page.
+            return true;
         }
 
         let key_reaction = self.text_input_mut().perform_editing_action(action);

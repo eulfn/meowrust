@@ -7435,3 +7435,23 @@ them.
 
 Verify: `browser/tests/find.rs`; with real keys `~/orch/lab/window/find.sh`.
 Date: 2026-12-23.
+
+## D606: An editable box tells the page what is typed
+
+Editors such as the one in Discord's message box write the text themselves: they cancel `beforeinput` and put in what the event says
+was typed. In Servo the event said nothing (`data` was always null), so nothing would have appeared in such a box.
+
+- `beforeinput` and `input` in a `contenteditable` box carry the typed text in `data`. A paste is `insertFromPaste` with its text in
+  `dataTransfer`, or in `data` where the box takes only plain text; a cut is `deleteByCut`.
+- A command that a script runs (`document.execCommand`) sends `input` and no `beforeinput`, unlike the draft of the standard. A page
+  that answers `beforeinput` with such a command would never come to an end.
+- Backspace works where scripts like to put the cursor, behind the last child of the box. At the start of a box, where there is
+  nothing to delete, the page is still told of the key.
+- A key that a page took for itself is spent. Before, a cancelled space scrolled the page, in form fields too.
+
+All of this is what Brave does (tried with the same page, `~/orch/lab/brave-keys.py`).
+
+Not covered: `getTargetRanges()` stays empty; a paste has only its plain text; an input method does not open for editable boxes.
+
+Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/typed.sh`.
+Date: 2026-12-23.
