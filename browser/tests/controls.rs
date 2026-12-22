@@ -62,7 +62,7 @@ const PAGE: &str = "<!doctype html><style>body > * { position: absolute; left: 0
 body { color: color(srgb 0 1 0); --c: #0f0;
 --m: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 3'%3E%3Cpath d='M0 0h5v3H0z'/%3E%3C/svg%3E\") } .c { fill: #0f0 }</style>
 <body><select style='top:0'><option>one<option>two</select><div contenteditable style='top:50px'></div>
-<button style='top:100px'>copy</button><p style='top:150px'>text</p>
+<button style='top:100px'>copy</button><input style='top:240px'><p style='top:150px'>text</p>
 <svg xmlns='http://www.w3.org/2000/svg' @click='x' x-on:click='x' style='top:200px' viewBox='0 0 20 3'>
 <path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg>
 <svg style='top:200px; left:300px' viewBox='0 0 20 3'><path d='M0 0h6v3H0z' fill='currentColor'/>
@@ -171,6 +171,49 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     ctrl("x");
     assert_eq!(ask("box.textContent"), "");
     assert_eq!(*desk.clipboard.borrow(), "abc");
+
+    // Undo in a field: word by word, a paste and what was selected in one step, and forward again.
+    ask(
+        "window.field = document.querySelector('input'), window.heard = [], field.oninput = event => heard.push(event.inputType)",
+    );
+    click(255.0);
+    let write = |text: &str| {
+        for letter in text.chars() {
+            for state in [KeyState::Down, KeyState::Up] {
+                let key = Key::Character(letter.to_string());
+                let event = KeyboardEvent::from_state_and_key(state, key);
+                tab.notify_input_event(InputEvent::Keyboard(event));
+            }
+        }
+        spin(300, &|| false);
+    };
+    let undo = || {
+        ctrl("z");
+        ask("field.value")
+    };
+    write("ab cd");
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    ctrl("a");
+    ctrl("v");
+    assert_eq!(ask("field.value"), "abc");
+    assert_eq!([(); 5].map(|()| undo()), ["ab ", "ab cd", "ab", "", ""]);
+    ctrl("y");
+    assert_eq!(ask("field.value"), "ab");
+    press(
+        Key::Character("Z".into()),
+        Modifiers::CONTROL | Modifiers::SHIFT,
+    );
+    assert_eq!(ask("field.value"), "ab cd");
+    write("e");
+    ctrl("y");
+    assert_eq!(ask("field.value"), "ab cde");
+    assert_eq!(
+        ask("heard.slice(-3).join()"),
+        "historyRedo,historyRedo,insertText"
+    );
+    ask("field.value = 'new', field.setSelectionRange(3, 3)");
+    assert_eq!(undo(), "new");
 
     // A drawing that names its namespace, and one that changes when it is there.
     let colours = |at: &[u32]| {
