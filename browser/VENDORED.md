@@ -43,6 +43,8 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   Also changed there: the cookies and the list of HTTPS-only sites are written every 5 seconds when they changed, not only
   when the browser closes in good order; cookies without a date and the passwords of a server's own login box are not
   written at all. Test: `a_login_outlives_a_kill_and_a_session_does_not`.
+  A load that is stopped ends at once, and whoever waited for the same file asks for it again (D602): `CancellationListener` in
+  `fetch/methods.rs`, `http_loader.rs`, `http_cache.rs`. Test: `tests/stopped_loads.rs`.
   And `download.rs`, with its two calls in `http_loader.rs`: an answer that is a file goes to the browser, which saves it. Test:
   `tests/downloads.rs`.
   Download links use the same file: their marked request, and what does not come over HTTP (`blob:`, `data:`), in

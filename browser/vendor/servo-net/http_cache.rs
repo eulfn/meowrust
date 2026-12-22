@@ -1042,6 +1042,10 @@ impl HttpCache {
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
+            // meowrust: nothing more comes for those who wait for a load that was cancelled or broke off.
+            if resource.aborted.load(Ordering::Acquire) {
+                return true;
+            }
             if actual_response.is_network_error() {
                 return *resource.body.lock() == ResponseBody::Empty;
             }
