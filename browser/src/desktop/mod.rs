@@ -18,6 +18,7 @@ mod headless_window;
 mod keyutils;
 mod profile;
 mod protocols;
+mod suggestions;
 mod tracing;
 mod webview_widget;
 #[cfg(feature = "webxr")]
