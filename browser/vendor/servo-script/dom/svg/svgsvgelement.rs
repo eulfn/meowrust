@@ -3,13 +3,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use atomic_refcell::AtomicRefCell;
 use base64::Engine as _;
 use cssparser::Parser;
 use dom_struct::dom_struct;
-use html5ever::{LocalName, Prefix, local_name, ns};
+use html5ever::{LocalName, Prefix, QualName, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
@@ -35,7 +36,9 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::console::Console;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
-use crate::dom::element::{AttributeMutation, Element};
+use crate::dom::element::{
+    AttributeMutation, CustomElementCreationMode, Element, ElementCreator,
+};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
@@ -291,31 +294,53 @@ impl SVGSVGElement {
         }
     }
 
+    /// meowrust: parts of other drawings go into a `<defs>`, for they are not drawn by themselves. Each is brought in once: with a
+    /// part that uses itself this went on until the memory was full.
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
-            if let Some(element) = node.downcast::<Element>() &&
-                element.local_name() == &local_name!("use")
-            {
-                self.process_single_use_element(cx, element, root_node)
+        let mut names = HashSet::new();
+        let mut parts = vec![DomRoot::from_ref(root_node)];
+        let mut looked_through = 0;
+        while let Some(part) = parts.get(looked_through).cloned() {
+            looked_through += 1;
+            for node in part.traverse_preorder(ShadowIncluding::No) {
+                if let Some(element) = node.downcast::<Element>() &&
+                    element.local_name() == &local_name!("use") &&
+                    names.insert(String::from(
+                        element.get_string_attribute(&local_name!("href")),
+                    ))
+                {
+                    parts.extend(self.part_of_another_drawing(cx, element));
+                }
             }
         }
+        if parts.len() == 1 {
+            return;
+        }
+        let defs = Element::create(
+            cx,
+            QualName::new(None, ns!(svg), local_name!("defs")),
+            None,
+            &self.owner_document(),
+            ElementCreator::ScriptCreated,
+            CustomElementCreationMode::Synchronous,
+            None,
+        );
+        for part in &parts[1..] {
+            let _ = defs.upcast::<Node>().AppendChild(cx, part);
+        }
+        let _ = root_node.AppendChild(cx, defs.upcast());
     }
 
-    fn process_single_use_element(
+    fn part_of_another_drawing(
         &self,
         cx: &mut JSContext,
         use_element: &Element,
-        root_node: &Node,
-    ) {
+    ) -> Option<DomRoot<Node>> {
         let href = use_element.get_string_attribute(&local_name!("href"));
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
-            return;
-        };
+        let id_string = href.str().strip_prefix("#").map(DOMString::from)?;
 
         let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
-            return;
-        };
+        let referenced_element = document.GetElementById(cx, id_string)?;
         let referenced_node = referenced_element.upcast::<Node>();
 
         // Don't use this node if it doesn't have an `<svg>` ancestor.
@@ -323,7 +348,7 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| ancestor.is::<SVGSVGElement>())
         {
-            return;
+            return None;
         };
 
         // Don't use this node if it already exists within the same `<svg>` element.
@@ -331,17 +356,16 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| *ancestor == self.upcast())
         {
-            return;
+            return None;
         };
 
-        let cloned_node = Node::clone(
+        Some(Node::clone(
             cx,
             referenced_node,
             None,
             CloneChildrenFlag::CloneChildren,
             None,
-        );
-        let _ = root_node.AppendChild(cx, &cloned_node);
+        ))
     }
 
     fn invalidate_cached_serialized_subtree_and_rasterization_result(&self, no_gc: &NoGC) {
