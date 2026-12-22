@@ -57,7 +57,7 @@ use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{
     LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
-    ServoShellWindowId, TopLevelWebViewCreationRequest,
+    ServoShellWindowId, TopLevelWebViewCreationRequest, stop,
 };
 
 pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
@@ -1166,6 +1166,9 @@ impl PlatformWindow for HeadedWindow {
                 webview.set_page_zoom(1.0);
             })
             .shortcut(CMD_OR_CONTROL, 'R', || webview.reload())
+            .shortcut(Modifiers::empty(), Key::Named(NamedKey::Escape), || {
+                stop(webview)
+            })
             .shortcut(Modifiers::empty(), Key::Named(NamedKey::F5), || {
                 webview.reload()
             });

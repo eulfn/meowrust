@@ -6987,3 +6987,16 @@ Not covered: the toolbar's X still stops nothing.
 
 Verify: `browser/tests/engine.rs::a_silent_site_does_not_hold_its_tab`.
 Date: 2026-12-22.
+
+## D585: The stop button and Escape end a page's load
+
+Why: the toolbar showed an X while a page loads, and it only wrote a warning to the log.
+
+How: it runs `window.stop()` in the page, the one way the engine offers; Escape does the same when the page has no use of its
+own for the key. On a page that is done nothing happens, since it would break off what the page asks for later.
+
+Not covered: a page that puts a function of its own in the place of `window.stop`. A site that has not answered yet shows no
+X, since the engine tells of a load only then; another address can be opened meanwhile (D584).
+
+Verify: `browser/src/window.rs::stop`, by hand with `~/orch/lab/window/site/slow.html`.
+Date: 2026-12-22.
