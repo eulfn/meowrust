@@ -353,7 +353,11 @@ fn window_present_result() {
         ),
     ] {
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "window_present_result", "--nocapture"])
+            .args([
+                "--exact",
+                "failure_paths::window_present_result",
+                "--nocapture",
+            ])
             .env(CASE, case)
             .output()
             .unwrap();

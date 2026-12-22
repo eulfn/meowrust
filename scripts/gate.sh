@@ -122,6 +122,9 @@ else
   fi
   python3 - "$TMP/build.json" >"$TMP/binaries" <<'PY'
 import json
+import os
+import re
+import subprocess
 import sys
 
 rows = set()
@@ -136,7 +139,18 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     if binary:
         rows.add((binary, message["manifest_path"]))
 for binary, manifest in sorted(rows):
-    print(f"{binary}\t{manifest}")
+    # A crate whose test files are one program (scripts/test_modules.sh) runs each file in a process of
+    # its own, as when each was a program: a test may set what is process-wide.
+    names = {}
+    if os.path.isfile(os.path.join(os.path.dirname(manifest), "tests", "all.rs")) and re.fullmatch(
+        r"(js|shell)-[0-9a-f]+", os.path.basename(binary)
+    ):
+        listed = subprocess.run([binary, "--list", "--format", "terse"], capture_output=True, text=True, check=True)
+        for line in listed.stdout.splitlines():
+            if line.endswith(": test"):
+                names.setdefault(line.split("::", 1)[0], []).append(line[: -len(": test")])
+    for module in sorted(names) or [""]:
+        print(f"{binary}\t{manifest}\t{' '.join(names.get(module, []))}")
 PY
   if [ ! -s "$TMP/binaries" ]; then
     echo "TEST fail"
@@ -186,7 +200,7 @@ PY
   if [ -z "$cores" ] || [ "$cores" -lt 1 ] 2>/dev/null; then
     cores=$(nproc 2>/dev/null || echo 1)
   fi
-  while IFS=$'\t' read -r binary manifest; do
+  while IFS=$'\t' read -r binary manifest names; do
     while :; do
       [ -z "$failed" ] || break
       if [ "$running" -ge "$jobs" ]; then
@@ -212,7 +226,9 @@ PY
     threads=$((cores / jobs))
     [ "$threads" -ge 1 ] || threads=1
     (
-      cd "${manifest%/*}" && CARGO_MANIFEST_DIR="${manifest%/*}" "$binary" --test-threads="$threads" >"$log" 2>&1
+      # shellcheck disable=SC2086 # the names of one test file's tests, or none for a whole program
+      cd "${manifest%/*}" && CARGO_MANIFEST_DIR="${manifest%/*}" \
+        "$binary" ${names:+--exact $names} --test-threads="$threads" >"$log" 2>&1
     ) &
     log_of[$!]=$log
     running=$((running + 1))
@@ -290,6 +306,11 @@ if [ "${failures:-0}" -ne 0 ]; then
   exit 1
 fi
 echo "TEST ok $counts ignored=$ignored"
+
+# A test file nobody lists would never run (scripts/test_modules.sh writes the lists).
+if [ -f "$SCRIPT_DIR/test_modules.sh" ] && ! bash "$SCRIPT_DIR/test_modules.sh" --check "$ROOT"; then
+  exit 1
+fi
 
 # Non-network: a status doc that names a test file or test function no longer on the tree is a gate
 # failure. Only runs where the doc and checker exist, so throwaway selftest trees stay scoped.

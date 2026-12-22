@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# One test program (scripts/test_modules.sh), not one for each file in tests/.
+autotests = false
 
 [lib]
 path = "src/lib.rs"
@@ -11,6 +13,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "meow-shell"
 path = "src/main.rs"
+
+[[test]]
+name = "shell"
+path = "tests/all.rs"
 
 [features]
 # Per-phase resolve timings (style / text / layout) for the R33 probe and the T24 bench. Off by
