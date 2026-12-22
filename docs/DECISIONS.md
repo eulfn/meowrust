@@ -7354,13 +7354,16 @@ knows no HTML, so all of these were blank.
 - The HTML is laid out by the page's own layout, as a box over the drawing, like the buttons of a video. It can be clicked,
   selected and changed as any other. The painter gets the drawing without it.
 - What the `mask` attribute names becomes a small picture of its own and cuts the box out by the way of D600.
+  It holds the mask, what the mask uses and the drawing's own style sheets, not the whole drawing: a change beside the mask, such
+  as the dot of an avatar, made another picture each time, and all of them stayed in memory until the page was closed (12-23).
 - A mask, or a part for `<use>`, that the page does not have yet is looked for again after each layout: Discord adds its masks after
   the avatars.
 - What is placed inside a drawing or a video is measured from that drawing or video, and has its turn with the other placed boxes
   when the page is painted. It was painted a second time, without its mask, when nothing of the kind could be there.
 
 Limits: one unit of the drawing has to be one pixel, as with Discord. Only children of the `<svg>` itself are shown, not deeper
-ones. The HTML lies above all of the drawing, also above shapes that come after it. Its `x` and `y` are plain numbers, and a mask
+ones. A mask does not get what a group around it would hand down. One that changes itself still leaves its old picture behind.
+The HTML lies above all of the drawing, also above shapes that come after it. Its `x` and `y` are plain numbers, and a mask
 needs a `width` and `height` in plain numbers.
 
 Verify: `browser/tests/controls.rs`; by hand with `~/orch/lab/window/site/svg3.html`, box 12.
