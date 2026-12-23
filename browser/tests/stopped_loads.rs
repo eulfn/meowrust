@@ -1,7 +1,7 @@
 //! What `vendor/servo-net` changes for those who wait for a file that another part of the page asked for (D602).
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -53,6 +53,21 @@ const TWICE: &str = "<!doctype html><script>
     stopped('slow', '/slow');
     read('broken itself', '/breaks');
     pause(300).then(() => read('broken before', '/breaks'));
+    // One that waits, while each load it waits for is stopped as soon as the next has begun.
+    (async () => {
+        let last;
+        const next = async () => {
+            const stop = new AbortController();
+            await fetch('/nested', { cache: 'reload', signal: stop.signal });
+            last?.abort();
+            last = stop;
+        };
+        await next();
+        read('waits', '/nested');
+        for (window.rounds = 0; rounds < 4000; rounds++) await next();
+        await fetch('/whole');
+        last.abort();
+    })();
 </script>";
 
 /// Whoever waits for a file that another part of the page asked for gets all of it, also when that other load is stopped or its
@@ -73,7 +88,10 @@ fn a_load_that_is_stopped_leaves_nothing_behind() {
                 let again = {
                     let mut asked = asked.lock().unwrap();
                     asked.push(path.clone());
-                    asked.iter().filter(|other| **other == path).count() > 1
+                    match path.as_str() {
+                        "/nested" => asked.iter().any(|other| other == "/whole"),
+                        _ => asked.iter().filter(|other| **other == path).count() > 1,
+                    }
                 };
                 let body = if path == "/" { TWICE } else { "0123456789" };
                 let head = format!(
@@ -88,6 +106,8 @@ fn a_load_that_is_stopped_leaves_nothing_behind() {
                 }
                 let _ = (&stream).write_all(b"01234");
                 match path.as_str() {
+                    // Until the browser closes the connection.
+                    "/nested" => drop((&stream).read(&mut [0])),
                     "/silent" => thread::sleep(Duration::from_secs(60)),
                     "/slow" => {
                         thread::sleep(Duration::from_secs(1));
@@ -120,10 +140,10 @@ fn a_load_that_is_stopped_leaves_nothing_behind() {
         }
     };
     let start = Instant::now();
-    while said().lines().count() < 6 && start.elapsed() < Duration::from_secs(8) {}
+    while said().lines().count() < 7 && start.elapsed() < Duration::from_secs(30) {}
     assert_eq!(
         said(),
         "broken before: 0123456789\nbroken itself: broken\nsilent after: 0123456789\nsilent before: 0123456789\n\
-         slow after: 0123456789\nslow before: 0123456789"
+         slow after: 0123456789\nslow before: 0123456789\nwaits: 0123456789"
     );
 }
