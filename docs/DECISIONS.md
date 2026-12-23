@@ -7483,10 +7483,13 @@ cut, were as large as they can be.
 - The text of a selection, for the clipboard and for `getSelection().toString()`, has a new line for each block and each `<br>`, an
   empty line after a paragraph, and a tab between the cells of a table. What floats or is placed somewhere else does not break the
   line. This is what Brave does (`~/orch/lab/window/site/copy.html`), but for the line break it sets before and after a table.
-- White space that is not shown at the start or the end of a line is left out; `white-space: pre` and `break-spaces` keep it.
+- White space that is not shown at the start or the end of a line is left out; `white-space: pre` and `break-spaces` keep it. A
+  selection that begins in the middle of a text keeps its first space: cut and pasted, words ran together without it.
+- An element with `display: contents`, as every `<slot>` is, does not break the line.
 - `innerText` puts list items, flex and grid boxes on lines of their own; Servo did so for `display: block` alone.
 - In an editable box the size of the text that was there is compared with the new one before it is set again, and "14px" is read as
-  a size. Upstream took both for unknown and set size 7.
+  a size. Upstream took both for unknown and set size 7. A size that is no whole number (`<font size=".5">`) is not set again; it
+  ended the tab.
 
 Not covered: only plain text is copied, without bold, links or pictures; the text on a `<button>` is left out, Brave copies it.
 

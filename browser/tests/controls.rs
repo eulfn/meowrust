@@ -243,6 +243,30 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         ask("box.innerText + box.querySelectorAll('font').length"),
         "a\nb0"
     );
+    // A size that is no whole number, as a quoted mail can have, and one too large to count. They ended the tab.
+    ask(
+        "box.innerHTML = 'x<font size=\".5\">b</font>', getSelection().selectAllChildren(box.lastChild)",
+    );
+    press(Key::Named(NamedKey::Backspace), Modifiers::empty());
+    press(Key::Character("y".into()), Modifiers::empty());
+    assert_eq!(ask("box.textContent"), "xy");
+    ctrl("a");
+    assert_eq!(
+        ask("String(document.execCommand('fontSize', false, '99999999999'))"),
+        "false"
+    );
+    // The space at the start of what is copied is one that is seen, when the selection begins in the middle of a line.
+    let select = |from: u32, to: u32| {
+        ask(&format!(
+            "box.textContent = 'one two three', getSelection().setBaseAndExtent(box.firstChild, {from}, box.firstChild, {to}), \
+             JSON.stringify(String(getSelection()))"
+        ))
+    };
+    assert_eq!(select(3, 4), "\" \"");
+    assert_eq!(select(3, 7), "\" two\"");
+    ctrl("x");
+    assert_eq!(*desk.clipboard.borrow(), " two");
+    assert_eq!(ask("box.textContent"), "one three");
     ask("box.textContent = box.style.font = ''");
     *desk.clipboard.borrow_mut() = "abc".into();
     // The text of a selection, as in other browsers.
@@ -253,12 +277,12 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
             const texts = ['<p>One  <b>two</b></p> <p>three</p>', 'a<br>b<br><br>c<div>d <div>e<br></div></div>f',
                 '<table><tr><td>g<td>h<tr><td>i<td>j</table>', '<pre>k\\n  l</pre><ul><li>m<li>n</ul>',
                 '<span>o</span> p<i style=float:left>q</i><i style=display:inline-block>r</i><i hidden>s</i><div hidden>t</div>u',
-                'v <p>w</p> x <pre>  y  </pre>z'].map(read);
+                'v <p>w</p> x <pre>  y  </pre>z', 'a<span style=display:contents>b</span>c'].map(read);
             at.innerHTML = '<ul><li>1<li>2</ul><section style=display:flex>3</section>4', texts.push(JSON.stringify(at.innerText));
             at.remove();
             return texts.join(' ');
         })()"),
-        r#""One two\n\nthree" "a\nb\n\nc\nd\ne\nf" "g\th\ni\tj" "k\n  l\nm\nn" "o pqru" "v\nw\n\nx\n  y  \nz" "1\n2\n3\n4""#
+        r#""One two\n\nthree" "a\nb\n\nc\nd\ne\nf" "g\th\ni\tj" "k\n  l\nm\nn" "o pqru" "v\nw\n\nx\n  y  \nz" "abc" "1\n2\n3\n4""#
     );
 
     // A space that a page does not let into its field does not scroll the page.
