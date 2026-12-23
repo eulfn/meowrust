@@ -26,8 +26,10 @@ use servo_media_player::source_buffer::{BadData, SourceBuffer, SourceInit};
 /// Nanoseconds. Signed: a page can move media to before 0.
 type Time = i64;
 const MS: Time = 1_000_000;
-/// 18 years. A page or a file can name any time, and the sum of a few up to here still is one.
-const FAR: Time = Time::MAX / 16;
+/// 73 years. A page or a file can name any time, and live streams count theirs from 1970. The sum of three up to here still is one.
+const FAR: Time = Time::MAX / 4;
+/// What one frame may last, 4 years: ten times that is counted with.
+const LONG: Time = Time::MAX / 64;
 /// Two frames this close belong together: containers round their times.
 const NEAR: Time = 100 * MS;
 /// Many files begin a little after 0, and the player begins by asking for 0.
@@ -1196,7 +1198,7 @@ impl MediaSource {
             .dts()
             .map(|dts| (dts.nseconds() as Time).saturating_add(shift));
         let is_near = |times: &[Time]| times.iter().all(|time| (-FAR..=FAR).contains(time));
-        if !is_near(&[from, length, dts.unwrap_or(0)]) {
+        if !is_near(&[from, dts.unwrap_or(0)]) || !(0..=LONG).contains(&length) {
             return;
         }
 
@@ -1209,12 +1211,14 @@ impl MediaSource {
             // WebM has only one time: its frames are shown in the order they are decoded.
             (None, _) if !mp4 => from,
             // Decoded before 0, which the demuxer cannot say: it has to stay before those that need it.
-            (None, Some((last, length))) => last - owner.offset + length.max(1),
+            (None, Some((last, length))) => last
+                .saturating_sub(owner.offset)
+                .saturating_add(length.max(1)),
             (None, None) => from - NEAR,
         };
 
         if let Some((last, length)) = track.last {
-            let step = at + owner.offset - last;
+            let step = at.saturating_add(owner.offset).saturating_sub(last);
             if step < 0 || step > (10 * length).max(1_000 * MS) {
                 track.new_group();
                 if owner.sequence {
@@ -1223,11 +1227,11 @@ impl MediaSource {
             }
         }
         if let Some(start) = owner.group_start.take() {
-            owner.offset = start - from;
+            owner.offset = start.saturating_sub(from);
         }
-        from += owner.offset;
-        at += owner.offset;
-        let to = from + length;
+        from = from.saturating_add(owner.offset);
+        at = at.saturating_add(owner.offset);
+        let to = from.saturating_add(length);
         if from < owner.window.start
             || to.saturating_sub(MS) > owner.window.end
             || !is_near(&[from, at, to])
