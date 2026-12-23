@@ -20,6 +20,7 @@ use crate::dom::event::Event;
 use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::execcommand::commands::fontsize::maybe_normalize_pixels;
+use crate::dom::execcommand::undo::Typed;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
 use crate::dom::processinginstruction::ProcessingInstruction;
@@ -117,7 +118,7 @@ impl Node {
 impl Document {
     /// meowrust: `beforeinput` or `input` for a command, with what is put in. False if the page cancelled it.
     #[expect(clippy::too_many_arguments)]
-    fn fire_input_event(
+    pub(super) fn fire_input_event(
         &self,
         cx: &mut JSContext,
         editing_host: &Node,
@@ -169,7 +170,13 @@ impl Document {
         //
         // Note: cut and paste are listed in the "clipboard commands" section, not the miscellaneous section
         if is_command_listed_in_miscellaneous_section(command_name) {
-            return Some(selection);
+            // meowrust: as in other browsers, these two only when there is something to undo.
+            let enabled = match command_name {
+                CommandName::Undo => self.can_undo_edit(false),
+                CommandName::Redo => self.can_undo_edit(true),
+                _ => true,
+            };
+            return enabled.then_some(selection);
         }
         // > The other commands defined here are enabled if the active range is not null,
         let range = selection.active_range(cx)?;
@@ -225,12 +232,14 @@ impl Document {
             "inserttext" => CommandName::InsertText,
             "italic" => CommandName::Italic,
             "outdent" => CommandName::Outdent,
+            "redo" => CommandName::Redo,
             "removeformat" => CommandName::RemoveFormat,
             "strikethrough" => CommandName::Strikethrough,
             "stylewithcss" => CommandName::StyleWithCss,
             "subscript" => CommandName::Subscript,
             "superscript" => CommandName::Superscript,
             "underline" => CommandName::Underline,
+            "undo" => CommandName::Undo,
             "unlink" => CommandName::Unlink,
             _ => return None,
         })
@@ -336,6 +345,10 @@ impl DocumentExecCommandSupport for Document {
         let Some(mut selection) = self.selection_if_command_is_enabled(cx, command, source) else {
             return false;
         };
+        // meowrust: it tells the page itself, in the box where the step was made.
+        if matches!(command, CommandName::Undo | CommandName::Redo) {
+            return self.undo_edit(cx, command == CommandName::Redo, source);
+        }
         // Step 4. If command is not in the Miscellaneous commands section:
         let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
             // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
@@ -397,7 +410,28 @@ impl DocumentExecCommandSupport for Document {
         }
 
         // Step 5. Take the action for command, passing value to the instructions as an argument.
-        let result = command.execute(cx, self, &selection, value.clone());
+        let execute =
+            |cx: &mut JSContext| command.execute(cx, self, &selection, value.clone());
+        let result = match &affected_editing_host {
+            // meowrust: a step for undo.
+            Some(host) => {
+                let joins = selection.active_range(cx).is_some_and(|range| {
+                    let length = range.start_container().len();
+                    range.start_offset() ==
+                        if command == CommandName::Delete { 0 } else { length }
+                });
+                let typed = match command {
+                    _ if source != CommandSource::Keyboard || !selection.collapsed() => None,
+                    CommandName::Delete | CommandName::ForwardDelete if joins => Some(Typed::Join),
+                    CommandName::InsertText if value.str().trim().is_empty() => Some(Typed::Space),
+                    CommandName::InsertText => Some(Typed::Letter),
+                    CommandName::Delete | CommandName::ForwardDelete => Some(Typed::Deletion),
+                    _ => None,
+                };
+                self.run_as_step(cx, host, typed, execute)
+            },
+            None => execute(cx),
+        };
         // Step 6. If the previous step returned false, return false.
         if !result {
             return false;

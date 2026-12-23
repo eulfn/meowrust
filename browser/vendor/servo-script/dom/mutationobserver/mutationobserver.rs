@@ -108,6 +108,9 @@ impl MutationObserver {
     ) where
         F: FnOnce() -> Mutation<'a>,
     {
+        // meowrust
+        let document = target.owner_doc_unrooted(cx.no_gc());
+        document.edit_history().note(target, &attr_type);
         if !target.global().as_window().get_exists_mut_observer() {
             return;
         }

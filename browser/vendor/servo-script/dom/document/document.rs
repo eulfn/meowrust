@@ -172,6 +172,7 @@ use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::execcommand::basecommand::{CommandName, DefaultSingleLineContainerName};
 use crate::dom::execcommand::execcommands::{CommandSource, DocumentExecCommandSupport};
+use crate::dom::execcommand::undo::EditHistory;
 use crate::dom::focusevent::FocusEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::hashchangeevent::HashChangeEvent;
@@ -777,6 +778,10 @@ pub(crate) struct Document {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#css-styling-flag>
     css_styling_flag: Cell<bool>,
+
+    /// meowrust: what undo goes back to in editable boxes.
+    #[ignore_malloc_size_of = "It has a limit"]
+    edit_history: EditHistory,
 
     /// Data necessary for maintaining the accessibility tree.
     accessibility_data: DomRefCell<AccessibilityData>,
@@ -4528,6 +4533,7 @@ impl Document {
             value_override: Default::default(),
             default_single_line_container_name: Default::default(),
             css_styling_flag: Default::default(),
+            edit_history: Default::default(),
             accessibility_data: Default::default(),
             iframe_load_in_progress: Default::default(),
             mute_iframe_load: Default::default(),
@@ -5724,6 +5730,10 @@ impl Document {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#css-styling-flag>
+    pub(crate) fn edit_history(&self) -> &EditHistory {
+        &self.edit_history
+    }
+
     pub(crate) fn css_styling_flag(&self) -> bool {
         self.css_styling_flag.get()
     }

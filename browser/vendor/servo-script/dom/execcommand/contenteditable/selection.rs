@@ -22,6 +22,7 @@ use crate::dom::execcommand::contenteditable::node::{
     NodeOrString, is_allowed_child, move_preserving_ranges, record_the_values, restore_the_values,
     split_the_parent,
 };
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
@@ -328,6 +329,7 @@ impl Selection {
                 // Step 21.4. Otherwise, call collapseToEnd() on the context object's selection.
                 let _ = self.CollapseToEnd(cx);
             }
+            self.move_cursor_into_text(cx);
             // Step 21.5. Restore states and values from overrides.
             self.expect_active_range(cx).restore_states_and_values(
                 cx,
@@ -461,6 +463,7 @@ impl Selection {
                 // Step 30.2. Otherwise, call collapseToEnd() on the context object's selection.
                 let _ = self.CollapseToEnd(cx);
             }
+            self.move_cursor_into_text(cx);
             // Step 30.3. Restore states and values from overrides.
             self.expect_active_range(cx).restore_states_and_values(
                 cx,
@@ -764,9 +767,47 @@ impl Selection {
         // Step 40. Remove extraneous line breaks at the end of start block.
         start_block.remove_extraneous_line_breaks_at_the_end_of(cx);
 
+        self.move_cursor_into_text(cx);
         // Step 41. Restore states and values from overrides.
         self.expect_active_range(cx)
             .restore_states_and_values(cx, self, context_object, overrides);
+    }
+
+    /// meowrust: a cursor between two nodes goes into the text it touches, first into the one before it. So other browsers do, and
+    /// pages read the place from the selection. Never into a link: what is typed next would be part of it. To be called before states
+    /// and values are restored, for they are lost when the cursor moves.
+    pub(crate) fn move_cursor_into_text(&self, cx: &mut JSContext) {
+        let range = self.expect_active_range(cx);
+        let (node, offset) = (range.start_container(), range.start_offset());
+        if !range.collapsed() || node.is::<CharacterData>() {
+            return;
+        }
+        let next = node
+            .children_unrooted(cx.no_gc())
+            .nth(offset as usize)
+            .map(|child| child.as_rooted());
+        let previous = match &next {
+            Some(next) => next.GetPreviousSibling(),
+            None => node.GetLastChild(),
+        };
+        for (leaf, at_end) in [(previous, true), (next, false)] {
+            let Some(mut leaf) = leaf else {
+                continue;
+            };
+            while !leaf.is::<HTMLAnchorElement>() &&
+                let Some(inner) = match at_end {
+                    true => leaf.GetLastChild(),
+                    false => leaf.GetFirstChild(),
+                }
+            {
+                leaf = inner;
+            }
+            if leaf.is::<Text>() && leaf.is_editable(cx) && !leaf.is_invisible(cx) {
+                let offset = if at_end { leaf.len() } else { 0 };
+                let _ = self.Collapse(cx, Some(&leaf), offset);
+                return;
+            }
+        }
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#set-the-selection%27s-value>

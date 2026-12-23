@@ -441,6 +441,8 @@ pub(crate) fn execute_insert_paragraph_command(
     }
     // Step 34. Call collapse(new container, 0) on the context object's selection.
     let _ = selection.Collapse(cx, Some(&new_container_node), 0);
+    // meowrust: if it begins with a text, at the start of that.
+    selection.move_cursor_into_text(cx);
     // Step 35. Return true.
     true
 }
