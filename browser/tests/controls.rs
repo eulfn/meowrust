@@ -469,8 +469,8 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
             spots.push((node.data ? `${node.data.slice(0, at)}|${node.data.slice(at)}` : `${node.localName} ${at}`) +
                 (all.isCollapsed ? '' : ` ${all.anchorOffset}`));
         }");
-    let walk = |keys: &str| {
-        ask("spots = [], getSelection().collapse(lines.firstChild.firstChild, 0)");
+    let walk_from = |place: &str, keys: &str| {
+        ask(&format!("spots = [], getSelection().collapse({place})"));
         for name in keys.split(' ') {
             let mut modifiers = Modifiers::empty();
             modifiers.set(Modifiers::CONTROL, name.starts_with('^'));
@@ -492,6 +492,7 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         spin(500, &|| false);
         ask("spots.join()")
     };
+    let walk = |keys: &str| walk_from("lines.firstChild.firstChild, 0", keys);
     assert_eq!(
         walk("right right right right right right right right left left"),
         "o|ne ,on|e ,one| ,one |,t|wo,tw|o,two|, |three,two|,tw|o"
@@ -513,6 +514,68 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     assert_eq!(
         walk("+right +down left +end right up"),
         "o|ne  0,div 0 0,|one , three| 0, three|,|one "
+    );
+    // A long text that is not shown, as the style of a quoted mail, is passed over at once, also when the page put the cursor in it.
+    ask(
+        "lines.innerHTML = '<div>one</div><style>' + 'a { b: c }\\n'.repeat(20000) + '</style><div>two</div>'",
+    );
+    let start = Instant::now();
+    assert_eq!(
+        walk("end right left ^right down"),
+        "one|,|two,one|,|two,two|"
+    );
+    let hidden = "lines.childNodes[1].firstChild, 5";
+    assert_eq!(walk_from(hidden, "right"), "t|wo");
+    assert_eq!(walk_from(hidden, "left"), "one|");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    // Between two paragraphs, and behind the last one, where Ctrl+A and Right leave it.
+    ask("lines.innerHTML = '<div>a</div><div>b</div>'");
+    for (at, key, place) in [
+        (0, "right", "a|"),
+        (1, "right", "b|"),
+        (1, "left", "a|"),
+        (1, "up", "|a"),
+        (2, "up", "a|"),
+        (2, "home", "|b"),
+    ] {
+        assert_eq!(walk_from(&format!("lines, {at}"), key), place, "{at} {key}");
+    }
+
+    // The cursor stays in sight: in the page, in a box that scrolls, in a text right in that box, and when something is typed.
+    ask("window.sight = () => {
+        const { focusNode, focusOffset } = getSelection(), range = document.createRange();
+        const box = lines.style.overflow ? lines.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+        range.setStart(focusNode, focusOffset);
+        const { top, bottom } = range.getBoundingClientRect();
+        const shown = bottom > top && top >= Math.max(0, box.top) && bottom <= Math.min(innerHeight, box.bottom);
+        return `${focusNode.data} ${shown || [top, bottom, box.top, box.bottom]}`;
+    }, window.many = (from, to, between) => Array.from({ length: 100 }, (_, line) => `${from}${line}${to}`).join(between)");
+    let far = format!("end{}", " down".repeat(60));
+    ask("lines.innerHTML = many('<div>', '</div>', '')");
+    walk(&far);
+    assert_eq!(ask("sight()"), "60 true");
+    ask("scrollTo(0, 0)");
+    press(Key::Character("x".into()), Modifiers::empty());
+    assert_eq!(ask("sight()"), "6x0 true");
+    ask("scrollTo(0, 0)");
+    ctrl("z");
+    assert_eq!(ask("sight()"), "60 true");
+    ask("scrollTo(0, 0), lines.style.height = '100px', lines.style.overflow = 'auto'");
+    walk(&far);
+    assert_eq!(ask("sight()"), "60 true");
+    ask("scrollTo(0, 0), lines.innerHTML = many('', '', '<br>')");
+    walk_from("lines.firstChild, 0", &far);
+    assert_eq!(ask("sight()"), "60 true");
+
+    // With the focus somewhere else the keys are not for the box.
+    ask(
+        "scrollTo(0, 0), lines.innerHTML = '<div>one</div>', getSelection().collapse(lines.firstChild.firstChild, 1), button.focus()",
+    );
+    press(Key::Character("x".into()), Modifiers::empty());
+    press(Key::Named(NamedKey::ArrowDown), Modifiers::empty());
+    assert_eq!(
+        ask("lines.innerHTML + getSelection().focusOffset"),
+        "<div>one</div>1"
     );
     ask("lines.remove()");
 

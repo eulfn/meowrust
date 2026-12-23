@@ -8,20 +8,25 @@ use std::iter;
 
 use app_units::Au;
 use embedder_traits::{EditingDirection, EditingMotion, ModifySelection};
+use euclid::{Point2D, Rect, Size2D};
 use js::context::JSContext;
+use layout_api::ScrollContainerQueryFlags;
 use script_bindings::codegen::GenericBindings::CharacterDataBinding::CharacterDataMethods;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
+use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::DomRoot;
 use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use servo_base::{Rope, RopeMovement};
 
+use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
 use crate::dom::document::editing::EditingContext;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection_range::RootedSelectionBoundary;
-use crate::dom::types::{CharacterData, HTMLBRElement, Text};
+use crate::dom::types::{CharacterData, Element, HTMLBRElement, Text};
+use crate::dom::window::scrolling_box::ScrollAxisState;
 use crate::dom::{Document, Node, NodeTraits};
 
 /// Where in the text the cursor stands, and where on the page that is.
@@ -98,7 +103,16 @@ fn move_in_text(
         .then(|| RootedSelectionBoundary::new_with_utf16_offset(at.container.clone(), offset))
 }
 
-/// The nearest text or line break of the box before or after a place, not the one it is in.
+/// Not so in a `<style>`, or between two tags where white space makes no line.
+fn is_shown(cx: &mut JSContext, text: &Node) -> bool {
+    let window = text.owner_window();
+    !window
+        .text_boxes_query(cx, text, RangeAny::full())
+        .is_empty()
+}
+
+/// The nearest text or line break of the box before or after a place, not the one it is in. A text that is not shown is passed over
+/// whole: letter by letter, a long one held the tab for minutes.
 fn neighbour(
     cx: &mut JSContext,
     host: &Node,
@@ -134,6 +148,9 @@ fn neighbour(
             continue;
         }
         if node.is::<Text>() {
+            if !is_shown(cx, &node) {
+                continue;
+            }
             return Some(match direction {
                 EditingDirection::Forward => RootedSelectionBoundary::start_of(&node),
                 EditingDirection::Backward => RootedSelectionBoundary::end_of(&node),
@@ -282,6 +299,17 @@ impl Document {
         let select = matches!(select, ModifySelection::Yes);
         // Up and down keep to the column they began in, also past shorter lines.
         let column = selection.cursor_column(&from);
+        let is_seen = match from.container.is::<Text>() {
+            true => is_shown(cx, &from.container),
+            false => Place::new(cx, from.clone()).is_some(),
+        };
+        // Between two paragraphs it is seen at the start of the next one, and behind the last one at its end.
+        let from = match is_seen {
+            true => from,
+            false => neighbour(cx, &host, &from, EditingDirection::Forward)
+                .or_else(|| neighbour(cx, &host, &from, EditingDirection::Backward))
+                .unwrap_or(from),
+        };
         let place = match motion {
             EditingMotion::Page | EditingMotion::DocumentStartOrEnd => return false,
             EditingMotion::Line => {
@@ -298,6 +326,7 @@ impl Document {
                     EditingDirection::Forward => selection.CollapseToEnd(cx),
                     EditingDirection::Backward => selection.CollapseToStart(cx),
                 };
+                self.scroll_to_cursor(cx);
                 return true;
             },
             EditingMotion::Word => next_word(cx, &host, &from, direction),
@@ -311,6 +340,55 @@ impl Document {
                 false => selection.Collapse(cx, Some(&place.at.container), place.at.offset),
             };
         }
+        self.scroll_to_cursor(cx);
         true
+    }
+
+    /// The box and the page follow the cursor, just as far as it takes to see it.
+    pub(crate) fn scroll_to_cursor(&self, cx: &mut JSContext) {
+        let Some(selection) = self.GetSelection(cx) else {
+            return;
+        };
+        let Some(node) = selection.GetFocusNode(cx) else {
+            return;
+        };
+        let Some(element) = node
+            .inclusive_ancestors(ShadowIncluding::No)
+            .find_map(DomRoot::downcast::<Element>)
+        else {
+            return;
+        };
+        let at = RootedSelectionBoundary::new_with_utf16_offset(node, selection.FocusOffset(cx));
+        let cursor = |cx: &mut JSContext| {
+            let place = Place::new(cx, at.clone())?;
+            let size = Size2D::new(Au::from_px(1), place.bottom - place.top);
+            Some(Rect::new(Point2D::new(place.left, place.top), size))
+        };
+        let nearest = ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest);
+        // The element's own scrolling box first: `scroll_into_view_with_options` begins with the one around it.
+        if let Some(own) = element.scrolling_box(cx, ScrollContainerQueryFlags::Inclusive) &&
+            own.node() == element.upcast::<Node>() &&
+            let Some(cursor) = cursor(cx)
+        {
+            let position = own.determine_scroll_into_view_position(cx, nearest, nearest, cursor);
+            if position != own.scroll_position(cx) {
+                own.scroll_to(cx, position, ScrollBehavior::Auto);
+            }
+        }
+        let Some(cursor) = cursor(cx) else {
+            return;
+        };
+        let content = element
+            .upcast::<Node>()
+            .content_box(cx)
+            .unwrap_or_default();
+        element.scroll_into_view_with_options(
+            cx,
+            ScrollBehavior::Auto,
+            nearest,
+            nearest,
+            None,
+            Some(cursor.translate(-content.origin.to_vector())),
+        );
     }
 }
