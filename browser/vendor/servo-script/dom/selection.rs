@@ -1472,7 +1472,11 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         };
 
         let mut user_select_cache = Default::default();
-        let mut lines = TextInLines::default();
+        let start = &visible_selection.start;
+        let mut lines = TextInLines {
+            starts_in_line: start.offset > 0 && start.container.is::<CharacterData>(),
+            ..Default::default()
+        };
         let mut traversal = visible_selection.traversal();
         while let Some(step) = traversal.step() {
             // meowrust: upstream sets the texts of all paragraphs, lines and cells one after the other (D607).
@@ -1514,6 +1518,8 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
 #[derive(Default)]
 struct TextInLines {
     text: String,
+    /// The selection begins in the middle of a text, so a space there is shown.
+    starts_in_line: bool,
     /// The space at the end of `text` is not shown when a line ends there.
     may_end_in_space: bool,
     /// Line breaks and tabs that go in when more text follows.
@@ -1523,7 +1529,8 @@ struct TextInLines {
 
 impl TextInLines {
     fn push(&mut self, mut text: &str, shows_all_white_space: bool) {
-        if !shows_all_white_space && (self.breaks > 0 || self.text.is_empty()) {
+        let starts_line = self.breaks > 0 || (self.text.is_empty() && !self.starts_in_line);
+        if !shows_all_white_space && starts_line {
             text = text.trim_start_matches(' ');
         }
         if text.is_empty() {
@@ -1544,7 +1551,7 @@ impl TextInLines {
     /// The start or the end of an element.
     fn pass(&mut self, element: &Element, is_entering: bool) {
         match element.computed_display_in_flow() {
-            None | Some(Display::None) => {},
+            None | Some(Display::None | Display::Contents) => {},
             Some(_) if element.is::<HTMLBRElement>() => self.breaks += usize::from(is_entering),
             Some(Display::TableCell) => self.tabs += usize::from(!is_entering),
             Some(Display::TableRow) => (self.breaks, self.tabs) = (self.breaks.max(1), 0),
