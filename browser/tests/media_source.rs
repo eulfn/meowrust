@@ -152,6 +152,25 @@ const play = async (webm) => {
     is('too far away', ranges(one), '');
     one.timestampOffset = 0;
 
+    // Live streams count from 1970; the page moves them to where it wants them, or plays them there.
+    if (!webm) {
+        const late = piece => {
+            const copy = piece.slice(), at = copy.findIndex((_, i) => [0x74, 0x66, 0x64, 0x74].every((byte, n) => copy[i + n] === byte));
+            const view = new DataView(copy.buffer), scale = 10240n; // the clip's; its `tfdt` has version 1: 64 bits
+            view.setBigUint64(at + 8, view.getBigUint64(at + 8) + 1766000000n * scale);
+            return copy;
+        };
+        one.timestampOffset = -1766000000;
+        await add(one, late(picture[1]));
+        is('counted from 1970', ranges(one), '0-1');
+        one.timestampOffset = 0;
+        await add(one, late(picture[1]));
+        is('left at 1970', ranges(one), '0-1,1766000000-1766000001');
+        one.remove(0, Infinity);
+        await heard(one, 'updateend');
+        source.duration = 6;
+    }
+
     // It plays up to the end of what is there, waits, and goes on by itself.
     video.play();
     await add(one, ...picture.slice(1, 3));
