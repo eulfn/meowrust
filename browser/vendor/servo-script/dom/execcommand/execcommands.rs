@@ -415,8 +415,14 @@ impl DocumentExecCommandSupport for Document {
         let result = match &affected_editing_host {
             // meowrust: a step for undo.
             Some(host) => {
+                let joins = selection.active_range(cx).is_some_and(|range| {
+                    let length = range.start_container().len();
+                    range.start_offset() ==
+                        if command == CommandName::Delete { 0 } else { length }
+                });
                 let typed = match command {
                     _ if source != CommandSource::Keyboard || !selection.collapsed() => None,
+                    CommandName::Delete | CommandName::ForwardDelete if joins => Some(Typed::Join),
                     CommandName::InsertText if value.str().trim().is_empty() => Some(Typed::Space),
                     CommandName::InsertText => Some(Typed::Letter),
                     CommandName::Delete | CommandName::ForwardDelete => Some(Typed::Deletion),

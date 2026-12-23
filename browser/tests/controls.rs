@@ -554,6 +554,11 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         edit("'<p>one</p><p>two</p>', 1, 0", "back ^z ^y"),
         "<p>onetwo</p> 0.0:3 | <p>one</p><p>two</p> 1.0:0 | <p>onetwo</p> 0.0:3"
     );
+    // What is taken away goes back together, up to where two paragraphs were joined.
+    assert_eq!(
+        edit("'<p>one</p><p>two</p>', 1, 1", "back back back back ^z ^z"),
+        "<p>owo</p> 0.0:1 | <p>onewo</p> 0.0:3 | <p>one</p><p>two</p> 1.0:1"
+    );
     assert_eq!(
         edit("'<p>one</p><p>two</p><p>six</p>', 0, 1, 2, 2", "x ^z ^y"),
         "<p>oxx</p> 0.0:2 | <p>one</p><p>two</p><p>six</p> 0.0:1-2.0:2 | <p>oxx</p> 0.0:2"

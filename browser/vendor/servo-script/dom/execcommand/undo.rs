@@ -66,6 +66,8 @@ pub(crate) enum Typed {
     Space,
     Letter,
     Deletion,
+    /// Backspace at the start of a text or Delete at its end: the last of its step, as in other browsers.
+    Join,
 }
 
 #[derive(JSTraceable)]
@@ -280,7 +282,7 @@ impl EditHistory {
         let goes_on = |last: &Step| {
             let same_kind = match step.typed {
                 Some(Typed::Letter) => matches!(last.typed, Some(Typed::Letter | Typed::Space)),
-                Some(Typed::Deletion) => last.typed == step.typed,
+                Some(Typed::Deletion | Typed::Join) => last.typed == Some(Typed::Deletion),
                 _ => false,
             };
             same_kind && last.host == step.host && last.after == step.before
