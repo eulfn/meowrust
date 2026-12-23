@@ -658,20 +658,21 @@ impl EditingContext {
         self.copying_enabled() && self.pasting_enabled(cx)
     }
 
-    /// meowrust: the box a page made editable that the cursor is in. Not when the focus has gone to something else, as a link after
-    /// Tab: the keys are for that then.
+    /// meowrust: the box a page made editable that the cursor is in. Not when the focus went to something else after the cursor was
+    /// put there, as to a link with Tab: the keys are for that then.
     pub(crate) fn editing_host(document: &Document, cx: &mut JSContext) -> Option<DomRoot<Node>> {
         if !servo_config::pref!(dom_exec_command_enabled) {
             return None;
         }
-        let host = document.selection()?.GetFocusNode(cx)?.editing_host_of()?;
+        let selection = document.selection()?;
+        let host = selection.GetFocusNode(cx)?.editing_host_of()?;
         let focused = document.focus_handler().focused_area();
-        focused
-            .element()
-            .is_none_or(|focused| {
-                host.is_shadow_including_inclusive_ancestor_of(focused.upcast::<Node>())
-            })
-            .then_some(host)
+        let is_for_the_box = focused.element().map(Castable::upcast).is_none_or(|focused: &Node| {
+            host.is_shadow_including_inclusive_ancestor_of(focused) ||
+                // The cursor is in a box within the box that has the focus.
+                focused.is_editing_host() && focused.is_shadow_including_inclusive_ancestor_of(&host)
+        });
+        (is_for_the_box || !selection.focus_moved_since()).then_some(host)
     }
 
     pub(crate) fn pasting_enabled(&self, cx: &mut JSContext) -> bool {

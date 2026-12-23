@@ -7393,6 +7393,8 @@ noticed when its next piece came.
 - Those who waited for it, or for one that broke off, are told so, and each asks the site itself.
 - They ask in a loop. At first each try stood inside the one before: a page that stops load after load filled the stack of a
   network thread, and the browser ended with all its tabs. One that was stopped itself asks no more.
+- The next load of the same file takes a stopped one out of the cache, with the list of those who wait for it. Came that before the
+  word to them, they waited for ever, about once in 8000 stops. Now they notice that nobody is left to tell them, and ask again.
 
 The cost: several who waited for one stopped load ask several times, as Servo planned it. The first one still gets the error of its
 own connection.
@@ -7508,7 +7510,8 @@ In a box that a page made editable the arrow keys scrolled the page and the curs
 - A text that is not shown, as in a `<style>`, is passed over whole. Letter by letter, a long one held the tab for minutes.
 - A cursor between two paragraphs counts as at the start of the next one, behind the last one as at its end.
 - The box and the page scroll just as far as it takes to see the cursor, also after typing, pasting and undo.
-- With the focus on something else, as a link after Tab, keys do nothing in the box.
+- When the focus went to something else after the cursor was put in the box, as to a link with Tab, keys do nothing in the box. A page that
+  puts the cursor in a box later than that means the box.
 - `range.getBoundingClientRect()` tells a page where the cursor is, as editors need for their lists of names. It answered zeros.
 
 All steps of the test end where Brave's do (`~/orch/lab/brave-keys.py` with `site/arrows.html`).
