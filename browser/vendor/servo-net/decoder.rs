@@ -215,35 +215,42 @@ impl Stream for Decoder {
             },
             Inner::PlainText(ref mut body) => Pin::new(body).poll_next(cx),
             Inner::Gzip(ref mut decoder) => {
-                match futures_core::ready!(Pin::new(decoder).poll_next(cx)) {
+                match futures_core::ready!(Pin::new(&mut *decoder).poll_next(cx)) {
                     Some(Ok(bytes)) => Poll::Ready(Some(Ok(bytes.freeze()))),
                     Some(Err(err)) => Poll::Ready(Some(Err(map_decode_error(err)))),
-                    None => Poll::Ready(None),
+                    None => read_to_end(decoder.get_mut().get_mut().get_mut(), cx),
                 }
             },
             Inner::Brotli(ref mut decoder) => {
-                match futures_core::ready!(Pin::new(decoder).poll_next(cx)) {
+                match futures_core::ready!(Pin::new(&mut *decoder).poll_next(cx)) {
                     Some(Ok(bytes)) => Poll::Ready(Some(Ok(bytes.freeze()))),
                     Some(Err(err)) => Poll::Ready(Some(Err(map_decode_error(err)))),
-                    None => Poll::Ready(None),
+                    None => read_to_end(decoder.get_mut().get_mut().get_mut(), cx),
                 }
             },
             Inner::Deflate(ref mut decoder) => {
-                match futures_core::ready!(Pin::new(decoder).poll_next(cx)) {
+                match futures_core::ready!(Pin::new(&mut *decoder).poll_next(cx)) {
                     Some(Ok(bytes)) => Poll::Ready(Some(Ok(bytes.freeze()))),
                     Some(Err(err)) => Poll::Ready(Some(Err(map_decode_error(err)))),
-                    None => Poll::Ready(None),
+                    None => read_to_end(decoder.get_mut().get_mut().get_mut(), cx),
                 }
             },
             Inner::Zstd(ref mut decoder) => {
-                match futures_core::ready!(Pin::new(decoder).poll_next(cx)) {
+                match futures_core::ready!(Pin::new(&mut *decoder).poll_next(cx)) {
                     Some(Ok(bytes)) => Poll::Ready(Some(Ok(bytes.freeze()))),
                     Some(Err(err)) => Poll::Ready(Some(Err(map_decode_error(err)))),
-                    None => Poll::Ready(None),
+                    None => read_to_end(decoder.get_mut().get_mut().get_mut(), cx),
                 }
             },
         }
     }
+}
+
+/// meowrust: what is unpacked is whole before the server has said that this was all. Upstream stops there, which cancels the load: a
+/// connection is lost each time, and with HTTP/2 a server that is told so hundreds of times takes it for an attack and hangs up.
+fn read_to_end(rest: &mut Peekable<BodyStream>, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, io::Error>>> {
+    while let Some(Ok(_)) = futures_core::ready!(Pin::new(&mut *rest).poll_next(cx)) {}
+    Poll::Ready(None)
 }
 
 impl Future for Pending {
