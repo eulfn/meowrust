@@ -7564,3 +7564,19 @@ fields. Letters of an input method (there is none in boxes yet).
 
 Verify: `browser/tests/controls.rs`; the values were asked of Brave with `~/orch/lab/brave-keys.py` and `site/boxundo.html`.
 Date: 2026-12-23.
+
+## D612: A packed file is read to its end
+
+About every third start of Discord's sign-in page stayed white. Its server closed the one connection in the middle of the 1600 files
+that the page loads, and about 300 of them failed. curl, which loads the same files over one connection, was never cut off. The
+browser had told the server "cancelled" for nearly every file: a gzip or brotli file is whole before the server says that this was
+all, and Servo stopped listening there. Servers take many such messages in a short time for an attack.
+
+- After the last unpacked byte the loader reads on until the server ends the answer. What still comes is not used, and an error there
+  is none: the file is whole.
+- With HTTP/1.1 the connection can be used again now. Before, each packed file sent in chunks could cost one.
+
+Not covered: a connection that breaks for another reason. Chrome then asks again for what had no answer yet, we do not.
+
+Verify: `browser/tests/headless.rs::a_packed_file_is_read_to_its_end`; by hand with `~/orch/lab/window/wl.sh`.
+Date: 2026-12-23.

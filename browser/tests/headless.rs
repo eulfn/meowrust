@@ -503,3 +503,73 @@ fn a_login_outlives_a_kill_and_a_session_does_not() {
     assert_eq!(mode.unwrap(), 0o600);
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// `ran += 1;`, packed with gzip.
+const PACKED: &[u8] = &[
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 43, 74, 204, 83, 208, 182, 85, 48, 180, 230, 2, 0, 92, 140,
+    212, 61, 10, 0, 0, 0,
+];
+
+#[test]
+fn a_packed_file_is_read_to_its_end() {
+    let site = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", site.local_addr().unwrap());
+    let asked = Requests::default();
+    let seen = asked.clone();
+    thread::spawn(move || {
+        for (connection, stream) in site.incoming().flatten().enumerate() {
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                loop {
+                    let head: Vec<String> =
+                        lines.by_ref().take_while(|line| !line.is_empty()).collect();
+                    let Some(path) = head.first().and_then(|line| line.split(' ').nth(1)) else {
+                        return;
+                    };
+                    seen.lock().unwrap().push(format!("{path} {connection}"));
+                    if path.starts_with("/packed") {
+                        let start = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Encoding: gzip\r\n\
+                             Transfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                            PACKED.len()
+                        );
+                        let _ = (&stream).write_all(&[start.as_bytes(), PACKED, b"\r\n"].concat());
+                        // That it was all is said later.
+                        thread::sleep(Duration::from_millis(100));
+                        let _ = (&stream).write_all(b"0\r\n\r\n");
+                    } else {
+                        let page = "<script>let ran = 0;\n\
+                             function script(path) { document.write('<script src=\"' + path + '\"><' + '/script>'); }</script>"
+                            .to_owned()
+                            + &(1..=6)
+                                .map(|n| format!("<script>script('/packed{n}')</script>"))
+                                .collect::<String>()
+                            + "<script>script('/ran?' + ran)</script>";
+                        let body = if path == "/" { &page } else { "" };
+                        let _ = write!(
+                            &stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                }
+            });
+        }
+    });
+    let (home, _) = load("packed", &address);
+
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked.iter().any(|line| line.starts_with("/ran?6 ")),
+        "{asked:?}"
+    );
+    // A load that stops before the end costs its connection.
+    let connections: std::collections::HashSet<_> = asked
+        .iter()
+        .filter(|line| line.starts_with("/packed"))
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    assert!(connections.len() <= 2, "{asked:?}");
+    fs::remove_dir_all(&home).unwrap();
+}

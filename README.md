@@ -1,5 +1,11 @@
 # meowrust
 
+> **Development stopped in December 2026.** This repository is kept to be read. Nothing will be fixed any more, security holes
+> included, so please do not use it for everyday browsing.
+>
+> There are two browsers in it. The newer one is in `browser/` and is built on [Servo](https://servo.org):
+> `cd browser && cargo build --release`, then `./target/release/meowrust`. The rest of this page is about the older one, `meow-shell`.
+
 A web browser in Rust, built on existing engine crates (Blitz for style, layout and painting, html5ever for
 parsing, QuickJS for scripts) rather than new engine code. It opens a window, loads `http(s)` addresses and
 local files, and has the things a browser needs to be usable: tabs, back/forward/reload, page find, page
