@@ -7393,6 +7393,8 @@ noticed when its next piece came.
 - Those who waited for it, or for one that broke off, are told so, and each asks the site itself.
 - They ask in a loop. At first each try stood inside the one before: a page that stops load after load filled the stack of a
   network thread, and the browser ended with all its tabs. One that was stopped itself asks no more.
+- The next load of the same file takes a stopped one out of the cache, with the list of those who wait for it. Came that before the
+  word to them, they waited for ever, about once in 8000 stops. Now they notice that nobody is left to tell them, and ask again.
 
 The cost: several who waited for one stopped load ask several times, as Servo planned it. The first one still gets the error of its
 own connection.
