@@ -2054,27 +2054,28 @@ async fn wait_for_inflight_requests(
     response: &mut Option<Response>,
 ) -> bool {
     let mut complete = true;
-    if let Some(ref mut ch) = *done_chan {
+    // Set done_chan back to None, it's cache-related usefulness ends here.
+    if let Some((own_sender, mut receiver)) = done_chan.take() {
+        // meowrust: so that it is noticed when no other is left. The next load of the same file takes one that is stopped out of the
+        // cache, with the list of those who wait for it; if that came before the word to them, they waited for ever.
+        drop(own_sender);
         // The cache constructed a response with a body of ResponseBody::Receiving.
         // We wait for the response in the cache to "finish",
         // with a body of either Done or Cancelled.
         assert!(response.is_some());
 
         loop {
-            match ch.1.recv().await {
+            match receiver.recv().await {
                 Some(Data::ContentLength(_)) | Some(Data::Payload(_)) | Some(Data::Error(_)) => {},
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
-                Some(Data::Cancelled) => {
-                    // The response was cancelled while the fetch was ongoing.
+                // The response was cancelled while the fetch was ongoing.
+                Some(Data::Cancelled) | None => {
                     complete = false;
                     break;
                 },
-                None => panic!("HTTP cache should always send Done or Cancelled"),
             }
         }
     }
-    // Set done_chan back to None, it's cache-related usefulness ends here.
-    *done_chan = None;
     complete
 }
 

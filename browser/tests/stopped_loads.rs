@@ -140,8 +140,7 @@ fn a_load_that_is_stopped_leaves_nothing_behind() {
         }
     };
     let start = Instant::now();
-    // Five seconds alone; 4000 loads one after the other take many times that while the computer builds something else.
-    while said().lines().count() < 7 && start.elapsed() < Duration::from_secs(180) {}
+    while said().lines().count() < 7 && start.elapsed() < Duration::from_secs(30) {}
     assert_eq!(
         said(),
         "broken before: 0123456789\nbroken itself: broken\nsilent after: 0123456789\nsilent before: 0123456789\n\

@@ -629,9 +629,6 @@ fn create_cached_response(
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
     debug!("creating a cached response for {:?}", request.url());
-    if cached_resource.aborted.load(Ordering::Acquire) {
-        return None;
-    }
     let resource_timing = ResourceFetchTiming::new(request.timing_type());
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
@@ -641,6 +638,11 @@ fn create_cached_response(
         let (done_sender, done_receiver) = unbounded();
         *done_chan = Some((done_sender.clone(), done_receiver));
         cached_resource.awaiting_body.lock().push(done_sender);
+    }
+    // meowrust: after the look at the body, for a load that is stopped says so first and empties the body then.
+    if cached_resource.aborted.load(Ordering::Acquire) {
+        *done_chan = None;
+        return None;
     }
     response
         .location_url
