@@ -266,14 +266,10 @@ fn a_file_is_saved_when_the_user_asked_and_the_tab_keeps_its_page() {
         tab.load(made.clone());
         spin(1000, &|| false);
         downloads::clicked();
-        let before = saved().len();
         tab.evaluate_javascript(format!("save('{link}')"), |_| ());
-        spin(3000, &|| saved().len() > before);
-        assert!(
-            saved().iter().any(|name| name == file),
-            "{link}: {:?}",
-            saved()
-        );
+        // Not "one more file": the unfinished one is there before.
+        let is_saved = spin(3000, &|| saved().iter().any(|name| name == file));
+        assert!(is_saved, "{link}: {:?}", saved());
     }
     assert!(spin(3000, &|| shows(&page)));
     fs::remove_dir_all(&folder).unwrap();
