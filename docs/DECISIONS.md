@@ -7496,6 +7496,24 @@ Not covered: only plain text is copied, without bold, links or pictures; the tex
 Verify: `browser/tests/controls.rs`.
 Date: 2026-12-23.
 
+## D608: Arrow keys, Home and End in editable boxes
+
+In a box that a page made editable the arrow keys scrolled the page and the cursor stayed. Servo gives these keys back undone.
+
+- Left and Right go by letters, with Ctrl by words; Up and Down to the line above or below, in the column they began in, also past
+  shorter lines; Home and End to the ends of the line one sees. With Shift all of them select.
+- The cursor stops once at each place that looks different: not on both sides of the seam between bold and plain text, nor in white
+  space that is not shown. It goes round parts that cannot be edited.
+- The places are asked of the layout (D604), so a line is what is one on the screen, wherever its text stands in the page.
+
+All steps of the test end where Brave's do (`~/orch/lab/brave-keys.py` with `site/arrows.html`).
+
+Not covered: text from right to left (Left goes back in the text, and Up and Down can be a letter off); Page Up and Page Down scroll
+the page; Ctrl+Home, Ctrl+End; Ctrl+Backspace deletes a letter, not a word.
+
+Verify: `browser/tests/controls.rs`.
+Date: 2026-12-23.
+
 ## D609: The steps a page made within itself never pass to another site's page
 
 Why: `pushState` and `#` add steps to the history that belong to a page. When another page took that page's place, the engine gave

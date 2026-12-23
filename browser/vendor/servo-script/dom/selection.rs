@@ -5,6 +5,7 @@
 use std::cell::{Cell, LazyCell};
 use std::cmp::Ordering;
 
+use app_units::Au;
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use bitflags::bitflags;
 use dom_struct::dom_struct;
@@ -93,6 +94,10 @@ pub(crate) struct Selection {
     /// Whether or not this [`Selection`] needs to remark DOM nodes with selection flags
     /// after a change to its underlying [`Range`].
     visible_selection_dirty: Cell<bool>,
+    /// meowrust: where Up or Down put the cursor last, and the column they keep to from there.
+    cursor_column: DomRefCell<Option<SelectionBoundary>>,
+    #[no_trace]
+    cursor_column_left: Cell<Au>,
 }
 
 impl Selection {
@@ -107,7 +112,22 @@ impl Selection {
             direction: Cell::new(Direction::Directionless),
             has_scheduled_selectionchange_event: Cell::new(false),
             visible_selection_dirty: Cell::new(false),
+            cursor_column: Default::default(),
+            cursor_column_left: Default::default(),
         }
+    }
+
+    /// meowrust: only while the cursor still stands where Up or Down put it.
+    pub(crate) fn cursor_column(&self, at: &RootedSelectionBoundary) -> Option<Au> {
+        let last = self.cursor_column.borrow();
+        let is_there = last.as_ref().is_some_and(|last| last.rooted() == *at);
+        is_there.then(|| self.cursor_column_left.get())
+    }
+
+    pub(crate) fn set_cursor_column(&self, no_gc: &NoGC, at: &RootedSelectionBoundary, left: Au) {
+        *self.cursor_column.safe_borrow_mut(no_gc) =
+            Some(SelectionBoundary::new(&at.container, at.offset));
+        self.cursor_column_left.set(left);
     }
 
     pub(crate) fn new(cx: &mut JSContext, document: &Document) -> DomRoot<Selection> {

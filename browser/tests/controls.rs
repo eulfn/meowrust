@@ -459,6 +459,63 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         "4 0 3 | 4 0 3,0 1 3 | 5 0 0 | 4 1 2,6 1 4,10 1 3 | 6 1 4 |  | 7 0 3"
     );
 
+    // The cursor in an editable box: over the seams between texts, line breaks and white space that is not shown, round a part
+    // that cannot be edited, and up and down in the column it began in. Each place is the one Brave goes to.
+    ask("document.body.insertAdjacentHTML('afterbegin', `<div contenteditable style='top:260px; width:22ch;
+        font:16px/20px monospace'><div>one <b>two</b> three</div><div><br></div><div>a  b<br><br>four five six seven eight
+        nine</div><div>last <i contenteditable=false>chip</i> end</div></div>`.replace(/\\s*\\n\\s*/g, ' ')),
+        window.lines = document.body.firstChild, window.spots = [], lines.focus(), lines.onkeyup = () => {
+            const all = getSelection(), { focusNode: node, focusOffset: at } = all;
+            spots.push((node.data ? `${node.data.slice(0, at)}|${node.data.slice(at)}` : `${node.localName} ${at}`) +
+                (all.isCollapsed ? '' : ` ${all.anchorOffset}`));
+        }");
+    let walk = |keys: &str| {
+        ask("spots = [], getSelection().collapse(lines.firstChild.firstChild, 0)");
+        for name in keys.split(' ') {
+            let mut modifiers = Modifiers::empty();
+            modifiers.set(Modifiers::CONTROL, name.starts_with('^'));
+            modifiers.set(Modifiers::SHIFT, name.starts_with('+'));
+            let key = match name.trim_start_matches(['^', '+']) {
+                "left" => NamedKey::ArrowLeft,
+                "right" => NamedKey::ArrowRight,
+                "up" => NamedKey::ArrowUp,
+                "down" => NamedKey::ArrowDown,
+                "home" => NamedKey::Home,
+                _ => NamedKey::End,
+            };
+            for state in [KeyState::Down, KeyState::Up] {
+                let mut event = KeyboardEvent::from_state_and_key(state, Key::Named(key));
+                event.event.modifiers = modifiers;
+                tab.notify_input_event(InputEvent::Keyboard(event));
+            }
+        }
+        spin(500, &|| false);
+        ask("spots.join()")
+    };
+    assert_eq!(
+        walk("right right right right right right right right left left"),
+        "o|ne ,on|e ,one| ,one |,t|wo,tw|o,two|, |three,two|,tw|o"
+    );
+    assert_eq!(
+        walk("^right ^right ^right ^right ^right ^right ^left ^left ^left ^left"),
+        "one| ,two|, three|,div 0,|a  b,a|  b,|a  b,div 0, three|, |three"
+    );
+    assert_eq!(
+        walk("end down down end down down down end home down down down"),
+        " three|,div 0,a  b|,a  b|,div 2,four five six| seven eight nine,four five six seven eight nine|,\
+         four five six seven eight nine|,four five six seven |eight nine,|last , end|, end|"
+    );
+    assert_eq!(
+        walk("end down down down down down down home down up up up up up up up"),
+        " three|,div 0,a  b|,div 2,four five six| seven eight nine,four five six seven eight nine|, end|,|last , end|,\
+         four five six seven |eight nine,|four five six seven eight nine,div 2,|a  b,div 0,|one ,|one "
+    );
+    assert_eq!(
+        walk("+right +down left +end right up"),
+        "o|ne  0,div 0 0,|one , three| 0, three|,|one "
+    );
+    ask("lines.remove()");
+
     // Text that is not in such a box stays.
     let reads = desk.reads.get();
     click(115.0);
