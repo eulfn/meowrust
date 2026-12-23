@@ -309,6 +309,10 @@ impl DocumentFocusHandler {
         );
 
         *self.focused_area.borrow_mut() = new_focusable_area;
+        // meowrust
+        if let Some(selection) = self.window.Document().selection() {
+            selection.set_focus_moved_since();
+        }
     }
 
     /// Get the last sequence number sent to the constellation.

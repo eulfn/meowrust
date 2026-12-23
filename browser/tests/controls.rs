@@ -563,7 +563,7 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     ask("scrollTo(0, 0), lines.style.height = '100px', lines.style.overflow = 'auto'");
     walk(&far);
     assert_eq!(ask("sight()"), "60 true");
-    ask("scrollTo(0, 0), lines.innerHTML = many('', '', '<br>')");
+    ask("scrollTo(0, 0), lines.innerHTML = many('', '', '<br>'), lines.scrollTop = 0");
     walk_from("lines.firstChild, 0", &far);
     assert_eq!(ask("sight()"), "60 true");
 
@@ -577,6 +577,20 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         ask("lines.innerHTML + getSelection().focusOffset"),
         "<div>one</div>1"
     );
+    // But a page that puts the cursor in a box after that means the box.
+    ask("button.focus(), getSelection().collapse(lines.firstChild.firstChild, 1)");
+    press(Key::Character("x".into()), Modifiers::empty());
+    assert_eq!(ask("lines.innerHTML"), "<div>oxne</div>");
+    // A box in the box: the cursor walks in, and the keys go along, also when the outer one is given the focus again.
+    for again in ["", "button.focus(), lines.focus()"] {
+        ask(
+            "lines.innerHTML = '<p>aa</p><div contenteditable=true>bb</div>', lines.focus(), getSelection().collapse(lines.firstChild.firstChild, 2)",
+        );
+        press(Key::Named(NamedKey::ArrowRight), Modifiers::empty());
+        ask(again);
+        press(Key::Character("x".into()), Modifiers::empty());
+        assert_eq!(ask("lines.lastChild.textContent"), "xbb", "{again}");
+    }
     ask("lines.remove()");
 
     // Undo in editable boxes: word by word as in fields, and everything else as in Brave. The cursor goes along, and what the

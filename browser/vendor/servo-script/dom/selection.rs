@@ -98,6 +98,8 @@ pub(crate) struct Selection {
     cursor_column: DomRefCell<Option<SelectionBoundary>>,
     #[no_trace]
     cursor_column_left: Cell<Au>,
+    /// meowrust: whether the focus went to something else after this selection was made.
+    focus_moved_since: Cell<bool>,
 }
 
 impl Selection {
@@ -114,7 +116,18 @@ impl Selection {
             visible_selection_dirty: Cell::new(false),
             cursor_column: Default::default(),
             cursor_column_left: Default::default(),
+            focus_moved_since: Cell::new(false),
         }
+    }
+
+    /// meowrust
+    pub(crate) fn focus_moved_since(&self) -> bool {
+        self.focus_moved_since.get()
+    }
+
+    /// meowrust
+    pub(crate) fn set_focus_moved_since(&self) {
+        self.focus_moved_since.set(true);
     }
 
     /// meowrust: only while the cursor still stands where Up or Down put it.
@@ -252,6 +265,7 @@ impl Selection {
 
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     fn set_range(&self, _no_gc: &NoGC, new_range: Option<SelectionRange>) -> bool {
+        self.focus_moved_since.set(false); // meowrust
         let changed;
         {
             let mut range = self.range.borrow_mut();

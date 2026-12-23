@@ -7508,7 +7508,8 @@ In a box that a page made editable the arrow keys scrolled the page and the curs
 - A text that is not shown, as in a `<style>`, is passed over whole. Letter by letter, a long one held the tab for minutes.
 - A cursor between two paragraphs counts as at the start of the next one, behind the last one as at its end.
 - The box and the page scroll just as far as it takes to see the cursor, also after typing, pasting and undo.
-- With the focus on something else, as a link after Tab, keys do nothing in the box.
+- When the focus went to something else after the cursor was put in the box, as to a link with Tab, keys do nothing in the box. A page that
+  puts the cursor in a box later than that means the box.
 - `range.getBoundingClientRect()` tells a page where the cursor is, as editors need for their lists of names. It answered zeros.
 
 All steps of the test end where Brave's do (`~/orch/lab/brave-keys.py` with `site/arrows.html`).
