@@ -7520,14 +7520,17 @@ In a box that a page made editable Ctrl+Z did nothing, and `execCommand("undo")`
 - While a command runs, each change of the DOM is written down, from the same words that `MutationObserver` gets. Undo takes them
   back, the last one first; what that changes is the step forward again. So every command can be undone, not only typing.
 - Typing goes back word by word, as in fields (D603), each other command in one step. The cursor or selection goes along.
-- After Enter the cursor stands in the text of the new paragraph, not before it: pages read the place from the selection.
+- What is taken away goes back together, up to and with the place where two paragraphs were joined.
+- After Enter and after a deletion the cursor stands in the text beside it, not between two nodes: pages read the place from the
+  selection. Never in a link, for what is typed next would be part of it.
 - One history for all boxes of a page. The step is taken back in its own box, which gets the focus. 200 steps and 4 MB of text.
 - The page is asked first (`beforeinput` with `historyUndo`), and is asked and told nothing when there is nothing to undo.
 - Text and nodes are taken back only where they still stand as the step left them. What the page has put in beside them stays. If
   one of them cannot be, the whole step stays as it is and the history is forgotten: other browsers then mix old and new.
 
 Not covered: a page that writes the whole box anew after each letter has no undo, as in other browsers; editors like that keep a
-history of their own. `execCommand("undo")` does not reach fields. Letters of an input method (there is none in boxes yet).
+history of their own. Brave takes back all that was typed in one go, we go word by word. `execCommand("undo")` does not reach
+fields. Letters of an input method (there is none in boxes yet).
 
 Verify: `browser/tests/controls.rs`; the values were asked of Brave with `~/orch/lab/brave-keys.py` and `site/boxundo.html`.
 Date: 2026-12-23.

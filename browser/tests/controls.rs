@@ -554,6 +554,15 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         edit("'<p>one</p><p>two</p>', 1, 0", "back ^z ^y"),
         "<p>onetwo</p> 0.0:3 | <p>one</p><p>two</p> 1.0:0 | <p>onetwo</p> 0.0:3"
     );
+    assert_eq!(
+        edit("'<p>one</p><p>two</p>', 1, 1", "back"),
+        "<p>one</p><p>wo</p> 1.0:0"
+    );
+    // What is typed behind a link is no part of it.
+    assert_eq!(
+        edit("'<p>a<a href=\"x\">one</a></p><p>two</p>', 1, 0", "back y"),
+        "<p>a<a href=\"x\">one</a>ytwo</p> 0.2:1"
+    );
     // What is taken away goes back together, up to where two paragraphs were joined.
     assert_eq!(
         edit("'<p>one</p><p>two</p>', 1, 1", "back back back back ^z ^z"),
