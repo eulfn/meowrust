@@ -446,7 +446,9 @@ impl Document {
 
         // meowrust: a key the page took for itself is spent as well. A space would scroll the page.
         let is_in_box = EditingContext::editing_host(self, cx).is_some();
-        self.exec_command_for_command_id(cx, command, argument, CommandSource::Keyboard);
+        if is_in_box {
+            self.exec_command_for_command_id(cx, command, argument, CommandSource::Keyboard);
+        }
         is_in_box
     }
 
@@ -656,12 +658,20 @@ impl EditingContext {
         self.copying_enabled() && self.pasting_enabled(cx)
     }
 
-    /// meowrust: the box a page made editable that the cursor is in.
+    /// meowrust: the box a page made editable that the cursor is in. Not when the focus has gone to something else, as a link after
+    /// Tab: the keys are for that then.
     pub(crate) fn editing_host(document: &Document, cx: &mut JSContext) -> Option<DomRoot<Node>> {
         if !servo_config::pref!(dom_exec_command_enabled) {
             return None;
         }
-        document.selection()?.GetFocusNode(cx)?.editing_host_of()
+        let host = document.selection()?.GetFocusNode(cx)?.editing_host_of()?;
+        let focused = document.focus_handler().focused_area();
+        focused
+            .element()
+            .is_none_or(|focused| {
+                host.is_shadow_including_inclusive_ancestor_of(focused.upcast::<Node>())
+            })
+            .then_some(host)
     }
 
     pub(crate) fn pasting_enabled(&self, cx: &mut JSContext) -> bool {

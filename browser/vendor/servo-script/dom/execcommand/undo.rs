@@ -446,6 +446,9 @@ impl Document {
         }
         let flags = InputEventFlags::BUBBLES;
         self.fire_input_event(cx, &host, atom!("input"), flags, command, &nothing, source);
+        if source != CommandSource::Script {
+            self.scroll_to_cursor(cx);
+        }
         true
     }
 }

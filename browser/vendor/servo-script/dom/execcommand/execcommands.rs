@@ -450,6 +450,10 @@ impl DocumentExecCommandSupport for Document {
                 source,
             );
         }
+        // meowrust
+        if source != CommandSource::Script {
+            self.scroll_to_cursor(cx);
+        }
 
         // Step 8. Return true.
         true
